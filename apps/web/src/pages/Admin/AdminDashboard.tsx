@@ -450,7 +450,7 @@ const formatTime12Hr = (timeInput?: string | null): string => {
   const m = match[2];
   const period = h >= 12 ? 'PM' : 'AM';
   h = h % 12 || 12;
-  return `${String(h).padStart(2, '0')}:${m} ${period}`;
+  return `${h}:${m} ${period}`;
 };
 
 const parseEventReportRow = (row: any, eventsList: any[]) => {
@@ -3008,13 +3008,13 @@ function StaffDetailsModal({ onClose, initialTab = 'staff' }: { onClose: () => v
                   {ccSubTab === 'meetings' && (
                   <>
                     {/* Filter Bar matching CC Meeting Model */}
-                    <div style={{ background: '#f8fafc', border: '1px solid #e2e8f0', borderRadius: '12px', padding: '16px', marginBottom: '20px', display: 'flex', gap: '14px', alignItems: 'flex-end', flexWrap: 'wrap' }}>
-                      <div style={{ minWidth: '200px', flex: '1 1 200px' }}>
-                        <label style={{ display: 'block', fontSize: '0.78rem', fontWeight: 700, color: '#334155', marginBottom: '4px' }}>Group</label>
+                    <div style={{ marginBottom: '20px', display: 'flex', gap: '16px', alignItems: 'flex-end', flexWrap: 'wrap' }}>
+                      <div style={{ minWidth: '220px', flex: '1.2 1 220px' }}>
+                        <label style={{ display: 'block', fontSize: '0.75rem', fontWeight: 600, color: '#475569', marginBottom: '4px' }}>Group</label>
                         <select
                           value={ccGroupFilter}
                           onChange={e => setCcGroupFilter(e.target.value)}
-                          style={{ width: '100%', padding: '9px 12px', borderRadius: '6px', border: '1px solid #cbd5e1', background: 'white', fontSize: '0.88rem' }}
+                          style={{ width: '100%', padding: '9px 12px', borderRadius: '6px', border: '1px solid #cbd5e1', background: 'white', fontSize: '0.88rem', color: '#1e293b' }}
                         >
                           <option value="all">All Groups</option>
                           {groupDropdownOptions.map(g => (
@@ -3023,18 +3023,18 @@ function StaffDetailsModal({ onClose, initialTab = 'staff' }: { onClose: () => v
                         </select>
                       </div>
                       <div style={{ minWidth: '160px', flex: '1 1 160px' }}>
-                        <label style={{ display: 'block', fontSize: '0.78rem', fontWeight: 700, color: '#334155', marginBottom: '4px' }}>From Date</label>
-                        <input type="date" value={ccFromDate} onChange={e => setCcFromDate(e.target.value)} style={{ width: '100%', padding: '8px 10px', borderRadius: '6px', border: '1px solid #cbd5e1', background: 'white', fontSize: '0.88rem' }} />
+                        <label style={{ display: 'block', fontSize: '0.75rem', fontWeight: 600, color: '#475569', marginBottom: '4px' }}>From Date</label>
+                        <input type="date" value={ccFromDate} onChange={e => setCcFromDate(e.target.value)} style={{ width: '100%', padding: '8px 10px', borderRadius: '6px', border: '1px solid #cbd5e1', background: 'white', fontSize: '0.88rem', color: '#1e293b' }} />
                       </div>
                       <div style={{ minWidth: '160px', flex: '1 1 160px' }}>
-                        <label style={{ display: 'block', fontSize: '0.78rem', fontWeight: 700, color: '#334155', marginBottom: '4px' }}>To Date</label>
-                        <input type="date" value={ccToDate} onChange={e => setCcToDate(e.target.value)} style={{ width: '100%', padding: '8px 10px', borderRadius: '6px', border: '1px solid #cbd5e1', background: 'white', fontSize: '0.88rem' }} />
+                        <label style={{ display: 'block', fontSize: '0.75rem', fontWeight: 600, color: '#475569', marginBottom: '4px' }}>To Date</label>
+                        <input type="date" value={ccToDate} onChange={e => setCcToDate(e.target.value)} style={{ width: '100%', padding: '8px 10px', borderRadius: '6px', border: '1px solid #cbd5e1', background: 'white', fontSize: '0.88rem', color: '#1e293b' }} />
                       </div>
                       <div style={{ display: 'flex', gap: '8px' }}>
                         <button
                           type="button"
                           onClick={handleLoadCcReport}
-                          style={{ padding: '10px 20px', background: '#2563eb', color: 'white', border: 'none', borderRadius: '6px', fontWeight: 700, fontSize: '0.85rem', cursor: 'pointer', boxShadow: '0 2px 6px rgba(37,99,235,0.25)' }}
+                          style={{ padding: '9px 18px', background: '#2563eb', color: 'white', border: 'none', borderRadius: '6px', fontWeight: 700, fontSize: '0.82rem', cursor: 'pointer', boxShadow: '0 2px 6px rgba(37,99,235,0.25)', whiteSpace: 'nowrap' }}
                         >
                           LOAD REPORT
                         </button>
@@ -3047,7 +3047,7 @@ function StaffDetailsModal({ onClose, initialTab = 'staff' }: { onClose: () => v
                               setCcToDate('');
                               setAppliedCcFilters({ group: 'all', fromDate: '', toDate: '' });
                             }}
-                            style={{ padding: '10px 14px', background: 'white', color: '#475569', border: '1px solid #cbd5e1', borderRadius: '6px', fontWeight: 600, fontSize: '0.82rem', cursor: 'pointer' }}
+                            style={{ padding: '9px 14px', background: 'white', color: '#475569', border: '1px solid #cbd5e1', borderRadius: '6px', fontWeight: 600, fontSize: '0.82rem', cursor: 'pointer' }}
                           >
                             Reset
                           </button>
@@ -3055,19 +3055,19 @@ function StaffDetailsModal({ onClose, initialTab = 'staff' }: { onClose: () => v
                       </div>
                     </div>
 
-                    <div style={{ background: 'white', borderRadius: '12px', border: '1px solid #e2e8f0', boxShadow: '0 4px 12px rgba(0,0,0,0.02)', overflow: 'hidden' }}>
+                    <div style={{ background: 'white', border: '1px solid #d1d5db', overflow: 'hidden' }}>
                       <div style={{ overflowX: 'auto' }}>
-                        <table id="cc-meetings-table" style={{ width: '100%', borderCollapse: 'collapse', textAlign: 'center', fontSize: '0.85rem' }}>
+                        <table id="cc-meetings-table" style={{ width: '100%', borderCollapse: 'collapse', textAlign: 'center', fontSize: '0.86rem' }}>
                           <thead>
-                            <tr style={{ background: '#f8fafc', borderBottom: '2px solid #e2e8f0' }}>
-                              <th style={{ padding: '12px 14px', color: '#1e293b', fontWeight: 800 }}>S.No</th>
-                              <th style={{ padding: '12px 14px', color: '#1e293b', fontWeight: 800, textAlign: 'left' }}>Group Name</th>
-                              <th style={{ padding: '12px 14px', color: '#1e293b', fontWeight: 800 }}>Date of Meeting</th>
-                              <th style={{ padding: '12px 14px', color: '#1e293b', fontWeight: 800 }}>Start Time</th>
-                              <th style={{ padding: '12px 14px', color: '#1e293b', fontWeight: 800 }}>End Time</th>
-                              <th style={{ padding: '12px 14px', color: '#1e293b', fontWeight: 800 }}>No of Participants</th>
-                              <th style={{ padding: '12px 14px', color: '#1e293b', fontWeight: 800 }}>Total Members</th>
-                              <th style={{ padding: '12px 14px', color: '#1e293b', fontWeight: 800 }}>Manage</th>
+                            <tr style={{ background: '#ffffff', borderBottom: '1px solid #d1d5db' }}>
+                              <th style={{ padding: '12px 14px', color: '#1e293b', fontWeight: 700, borderRight: '1px solid #e5e7eb' }}>S.No</th>
+                              <th style={{ padding: '12px 14px', color: '#1e293b', fontWeight: 700, borderRight: '1px solid #e5e7eb' }}>Group Name</th>
+                              <th style={{ padding: '12px 14px', color: '#1e293b', fontWeight: 700, borderRight: '1px solid #e5e7eb' }}>Date of Meeting</th>
+                              <th style={{ padding: '12px 14px', color: '#1e293b', fontWeight: 700, borderRight: '1px solid #e5e7eb' }}>Start Time</th>
+                              <th style={{ padding: '12px 14px', color: '#1e293b', fontWeight: 700, borderRight: '1px solid #e5e7eb' }}>End Time</th>
+                              <th style={{ padding: '12px 14px', color: '#1e293b', fontWeight: 700, borderRight: '1px solid #e5e7eb' }}>No of Participants</th>
+                              <th style={{ padding: '12px 14px', color: '#1e293b', fontWeight: 700, borderRight: '1px solid #e5e7eb' }}>Total Members</th>
+                              <th style={{ padding: '12px 14px', color: '#1e293b', fontWeight: 700 }}>Manage</th>
                             </tr>
                           </thead>
                           <tbody>
@@ -3079,36 +3079,36 @@ function StaffDetailsModal({ onClose, initialTab = 'staff' }: { onClose: () => v
                               );
                               const totalMembers = matchedCollective?.membership_count ?? log.total_members ?? '—';
                               return (
-                              <tr key={log.id || i} style={{ borderBottom: '1px solid #f1f5f9' }} onMouseOver={el => (el.currentTarget.style.background = '#f8fafc')} onMouseOut={el => (el.currentTarget.style.background = 'none')}>
-                                <td style={{ padding: '12px 14px', fontWeight: 700, color: '#1B3A5C' }}>{i + 1}</td>
-                                <td style={{ padding: '12px 14px', fontWeight: 600, color: '#334155', textAlign: 'left' }}>{log.collective_name || log.village || '—'}</td>
-                                <td style={{ padding: '12px 14px', color: '#334155', whiteSpace: 'nowrap' }}>{formatDateDashes(log.meeting_date)}</td>
-                                <td style={{ padding: '12px 14px', color: '#475569', whiteSpace: 'nowrap' }}>{formatTime12Hr(log.start_date)}</td>
-                                <td style={{ padding: '12px 14px', color: '#475569', whiteSpace: 'nowrap' }}>{formatTime12Hr(log.end_date)}</td>
-                                <td style={{ padding: '12px 14px', fontWeight: 700, color: '#2A9D8F' }}>{log.participants_added ?? 0}</td>
-                                <td style={{ padding: '12px 14px', fontWeight: 700, color: '#1B3A5C' }}>{totalMembers}</td>
+                              <tr key={log.id || i} style={{ borderBottom: '1px solid #e5e7eb', background: '#ffffff' }} onMouseOver={el => (el.currentTarget.style.background = '#f8fafc')} onMouseOut={el => (el.currentTarget.style.background = '#ffffff')}>
+                                <td style={{ padding: '12px 14px', color: '#475569', borderRight: '1px solid #e5e7eb' }}>{i + 1}</td>
+                                <td style={{ padding: '12px 14px', color: '#475569', borderRight: '1px solid #e5e7eb', textAlign: 'center' }}>{log.collective_name || log.village || '—'}</td>
+                                <td style={{ padding: '12px 14px', color: '#475569', borderRight: '1px solid #e5e7eb', whiteSpace: 'nowrap' }}>{formatDateDashes(log.meeting_date)}</td>
+                                <td style={{ padding: '12px 14px', color: '#475569', borderRight: '1px solid #e5e7eb', whiteSpace: 'nowrap' }}>{formatTime12Hr(log.start_date)}</td>
+                                <td style={{ padding: '12px 14px', color: '#475569', borderRight: '1px solid #e5e7eb', whiteSpace: 'nowrap' }}>{formatTime12Hr(log.end_date)}</td>
+                                <td style={{ padding: '12px 14px', color: '#475569', borderRight: '1px solid #e5e7eb' }}>{log.participants_added ?? 0}</td>
+                                <td style={{ padding: '12px 14px', color: '#475569', borderRight: '1px solid #e5e7eb' }}>{totalMembers}</td>
                                 <td style={{ padding: '12px 14px' }}>
                                   <div style={{ display: 'flex', justifyContent: 'center', gap: '6px' }}>
                                     <button
                                       onClick={() => { setEditingCcLog({ ...log }); setIsEditCcLogModalOpen(true); }}
-                                      style={{ background: '#16a34a', color: 'white', border: 'none', borderRadius: '4px', width: '28px', height: '28px', display: 'inline-flex', alignItems: 'center', justifyContent: 'center', cursor: 'pointer' }}
+                                      style={{ background: '#16a34a', color: 'white', border: 'none', borderRadius: '4px', width: '30px', height: '30px', display: 'inline-flex', alignItems: 'center', justifyContent: 'center', cursor: 'pointer' }}
                                       title="Edit CC Meeting"
                                     >
-                                      <Edit size={14} />
+                                      <Edit size={15} />
                                     </button>
                                     <button
                                       onClick={() => setViewingCcLog({ ...log, totalMembers })}
-                                      style={{ background: '#f59e0b', color: 'white', border: 'none', borderRadius: '4px', width: '28px', height: '28px', display: 'inline-flex', alignItems: 'center', justifyContent: 'center', cursor: 'pointer' }}
+                                      style={{ background: '#f59e0b', color: '#0f172a', border: 'none', borderRadius: '4px', width: '30px', height: '30px', display: 'inline-flex', alignItems: 'center', justifyContent: 'center', cursor: 'pointer' }}
                                       title="View Details & Images"
                                     >
-                                      <Eye size={14} />
+                                      <Eye size={15} />
                                     </button>
                                     <button
                                       onClick={(e) => handleDeleteCcLog(log.id, e)}
-                                      style={{ background: '#dc2626', color: 'white', border: 'none', borderRadius: '4px', width: '28px', height: '28px', display: 'inline-flex', alignItems: 'center', justifyContent: 'center', cursor: 'pointer' }}
+                                      style={{ background: '#dc2626', color: 'white', border: 'none', borderRadius: '4px', width: '30px', height: '30px', display: 'inline-flex', alignItems: 'center', justifyContent: 'center', cursor: 'pointer' }}
                                       title="Delete CC Meeting"
                                     >
-                                      <X size={14} />
+                                      <X size={15} />
                                     </button>
                                   </div>
                                 </td>
