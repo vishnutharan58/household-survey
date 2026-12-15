@@ -25,11 +25,32 @@ export default function StaffDashboard() {
   const [syncedSurveys, setSyncedSurveys] = useState<any[]>([]);
   const [loadingSynced, setLoadingSynced] = useState(false);
   
+  const VILLAGE_OPTIONS = [
+    'Project Area Level',
+    'Pozhikarai',
+    'Arockiyapuram',
+    'Manakudy',
+    'Rajakamangalam Thurai',
+    'Kodimunai',
+    'Puthenthurai',
+    'Kesavanputhenthurai',
+    'Pallam',
+    'Keezha Manakudy',
+    'Others',
+  ];
+
   const [isCcModalOpen, setIsCcModalOpen] = useState(false);
   const [ccList, setCcList] = useState<any[]>([]);
   const [loadingCc, setLoadingCc] = useState(false);
   const [selectedCcId, setSelectedCcId] = useState('');
-  const [ccFormData, setCcFormData] = useState({ participants_count: '', start_date: '', end_date: '', village: '', custom_village: '' });
+  const [ccFormData, setCcFormData] = useState({
+    meeting_date: new Date().toISOString().split('T')[0],
+    participants_count: '',
+    start_date: '',
+    end_date: '',
+    village: '',
+    custom_village: ''
+  });
   const [ccImages, setCcImages] = useState<string[]>([]);
   const [ccUploading, setCcUploading] = useState(false);
 
@@ -39,8 +60,13 @@ export default function StaffDashboard() {
   const [selectedEventId, setSelectedEventId] = useState('');
   const [eventFormData, setEventFormData] = useState({
     achieved_participants: '',
-    event_date: '',
+    male_participants: '',
+    female_participants: '',
+    event_date: new Date().toISOString().split('T')[0],
     place: '',
+    custom_place: '',
+    group_name: '',
+    custom_group: '',
     start_time: '',
     end_time: '',
     resource_person: '',
@@ -194,7 +220,14 @@ export default function StaffDashboard() {
     
     try {
       const supabase = getSupabase() as any;
-      const newParticipants = parseInt(eventFormData.achieved_participants) || 0;
+      const maleCount = parseInt(eventFormData.male_participants) || 0;
+      const femaleCount = parseInt(eventFormData.female_participants) || 0;
+      const newParticipants = eventFormData.achieved_participants !== ''
+        ? (parseInt(eventFormData.achieved_participants) || 0)
+        : (maleCount + femaleCount);
+      const villageName = (eventFormData.place === 'Others' ? eventFormData.custom_place : eventFormData.place) || '';
+      const groupName = (eventFormData.group_name === 'Others' ? eventFormData.custom_group : eventFormData.group_name) || '';
+      const selectedEv = eventsList.find(ev => ev.id === selectedEventId);
 
       // 1. Fetch existing event to get current counts
       const { data: eventData, error: eventError } = await supabase
@@ -205,15 +238,20 @@ export default function StaffDashboard() {
         
       if (eventError) throw eventError;
 
-      // 2. Insert report with resilient fallback if staff_name column is missing in DB
+      // 2. Insert report with resilient fallback if newer columns are not yet in DB schema
       const reportPayload: any = {
         event_id: selectedEventId,
         staff_email: user?.email || '',
         achieved_participants: newParticipants,
+        male_participants: maleCount,
+        female_participants: femaleCount,
         event_date: eventFormData.event_date || null,
         start_time: eventFormData.start_time || null,
         end_time: eventFormData.end_time || null,
-        place: eventFormData.place || null,
+        place: villageName || null,
+        village: villageName || null,
+        group_name: groupName || null,
+        event_type: selectedEv?.activity || null,
         resource_person: eventFormData.resource_person || null,
         images: eventFormData.images || []
       };
@@ -224,16 +262,31 @@ export default function StaffDashboard() {
 
       let { error } = await supabase.from('event_reports').insert([reportPayload]);
       
-      // If error is because staff_name column does not exist yet in DB schema
-      if (error && (error.code === 'PGRST204' || error.message?.includes('staff_name'))) {
-        console.warn("staff_name column not found in event_reports, retrying without staff_name column:", error);
-        delete reportPayload.staff_name;
-        if (eventFormData.staff_name && !reportPayload.resource_person?.includes(eventFormData.staff_name)) {
-          reportPayload.resource_person = reportPayload.resource_person 
-            ? `${reportPayload.resource_person} (Staff: ${eventFormData.staff_name})` 
-            : `Staff: ${eventFormData.staff_name}`;
+      // Resilient fallback if any newer columns do not exist yet in DB schema
+      if (error && (error.code === 'PGRST204' || error.message?.includes('column') || error.message?.includes('schema cache'))) {
+        console.warn("Some event_reports columns missing in DB schema, retrying with fallback payload:", error);
+        const fallbackMeta = JSON.stringify({
+          group: groupName || '',
+          m: maleCount,
+          f: femaleCount,
+          staff: eventFormData.staff_name || ''
+        });
+        const cleanRp = reportPayload.resource_person || '';
+        const fallbackPayload: any = {
+          event_id: selectedEventId,
+          staff_email: user?.email || '',
+          achieved_participants: newParticipants,
+          event_date: eventFormData.event_date || null,
+          start_time: eventFormData.start_time || null,
+          end_time: eventFormData.end_time || null,
+          place: villageName || null,
+          resource_person: `${cleanRp}${cleanRp ? ' ' : ''}||META:${fallbackMeta}`,
+          images: eventFormData.images || []
+        };
+        if (eventFormData.staff_name && !error.message?.includes('staff_name')) {
+          fallbackPayload.staff_name = eventFormData.staff_name;
         }
-        const retryRes = await supabase.from('event_reports').insert([reportPayload]);
+        const retryRes = await supabase.from('event_reports').insert([fallbackPayload]);
         error = retryRes.error;
       }
       
@@ -257,7 +310,21 @@ export default function StaffDashboard() {
 
       alert("Event details submitted successfully!");
       setIsEventModalOpen(false);
-      setEventFormData({ achieved_participants: '', event_date: '', place: '', start_time: '', end_time: '', resource_person: '', staff_name: '', images: [] });
+      setEventFormData({
+        achieved_participants: '',
+        male_participants: '',
+        female_participants: '',
+        event_date: new Date().toISOString().split('T')[0],
+        place: '',
+        custom_place: '',
+        group_name: '',
+        custom_group: '',
+        start_time: '',
+        end_time: '',
+        resource_person: '',
+        staff_name: '',
+        images: []
+      });
       setSelectedEventId('');
     } catch(err: any) {
       console.error(err);
@@ -275,6 +342,7 @@ export default function StaffDashboard() {
         if (data.length > 0 && !selectedCcId) {
           setSelectedCcId(data[0].id);
           setCcFormData({
+            meeting_date: new Date().toISOString().split('T')[0],
             participants_count: '',
             start_date: '',
             end_date: '',
@@ -317,13 +385,14 @@ export default function StaffDashboard() {
       if (error) throw error;
 
       // Log the meeting
-      const dateStr = new Date().toISOString().split('T')[0];
+      const dateStr = ccFormData.meeting_date || new Date().toISOString().split('T')[0];
       const logPayload: any = {
         collective_id: cc.id,
         collective_name: cc.name,
         staff_email: user?.email,
         meeting_date: dateStr,
         participants_added: participantsAdded,
+        total_members: cc.membership_count || 0,
         start_date: ccFormData.start_date || null,
         end_date: ccFormData.end_date || null,
         village: (ccFormData.village === 'Others' ? ccFormData.custom_village : ccFormData.village) || null,
@@ -332,10 +401,13 @@ export default function StaffDashboard() {
 
       let { error: logError } = await supabase.from('cc_meetings_log').insert([logPayload]);
       
-      // Fallback if images column does not exist yet on cc_meetings_log
-      if (logError && (logError.code === 'PGRST204' || logError.message?.includes('images'))) {
-        console.warn("images column not found in cc_meetings_log, retrying without images:", logError);
-        delete logPayload.images;
+      // Fallback if total_members or images columns do not exist yet on cc_meetings_log
+      if (logError && (logError.code === 'PGRST204' || logError.message?.includes('total_members') || logError.message?.includes('images'))) {
+        console.warn("Optional columns not found in cc_meetings_log, retrying:", logError);
+        delete logPayload.total_members;
+        if (logError.message?.includes('images')) {
+          delete logPayload.images;
+        }
         const retry = await supabase.from('cc_meetings_log').insert([logPayload]);
         logError = retry.error;
       }
@@ -343,7 +415,14 @@ export default function StaffDashboard() {
       if (logError) throw logError;
       
       alert(`Successfully added to ${cc.name}`);
-      setCcFormData({ participants_count: '', start_date: '', end_date: '', village: '', custom_village: '' });
+      setCcFormData({
+        meeting_date: new Date().toISOString().split('T')[0],
+        participants_count: '',
+        start_date: '',
+        end_date: '',
+        village: '',
+        custom_village: ''
+      });
       setCcImages([]);
       fetchCCs();
     } catch(e: any) {
@@ -357,7 +436,7 @@ export default function StaffDashboard() {
   // Leave request state
   const { leaveRequests, submitLeaveRequest, setLeaveRequests } = useLeaveRequestStore();
   const [isLeaveModalOpen, setIsLeaveModalOpen] = useState(false);
-  const [leaveType, setLeaveType] = useState('Casual Leave');
+  const [leaveType, setLeaveType] = useState('Casual Leave (CL)');
   const [startDate, setStartDate] = useState('');
   const [endDate, setEndDate] = useState('');
   const [leaveReason, setLeaveReason] = useState('');
@@ -376,7 +455,7 @@ export default function StaffDashboard() {
 
   const handleOpenLeaveModal = () => {
     const todayStr = new Date().toISOString().split('T')[0];
-    setLeaveType('Casual Leave');
+    setLeaveType('Casual Leave (CL)');
     setStartDate(todayStr);
     setEndDate(todayStr);
     setLeaveReason('');
@@ -715,9 +794,6 @@ export default function StaffDashboard() {
       hamletCode: draft.household.hamlet_code,
     });
   };
-  const selectedEventObj = eventsList.find(e => e.id === selectedEventId);
-  const isCCMeeting = !!(selectedEventObj?.activity?.toLowerCase().includes('cc meeting') || selectedEventObj?.activity?.toLowerCase().includes("children's club") || selectedEventObj?.activity?.toLowerCase().includes("childrens club"));
-
   return (
     <div style={{ minHeight: '100vh', background: '#f0f4f8' }}>
 
@@ -860,12 +936,13 @@ export default function StaffDashboard() {
             </div>
           </div>
 
-            <div style={{ display: 'flex', gap: '10px', alignItems: 'center', marginTop: '10px' }}>
+            <div style={{ display: 'flex', gap: '10px', alignItems: 'center', marginTop: '10px', flexWrap: 'wrap' }}>
               <button
                 onClick={() => {
                   setIsEventModalOpen(true);
                   fetchEvents();
-    fetchStaffUsers();
+                  fetchStaffUsers();
+                  fetchCCs();
                 }}
                 style={{
                   background: 'linear-gradient(135deg, #10b981, #059669)',
@@ -1398,12 +1475,8 @@ export default function StaffDashboard() {
                   onChange={e => setLeaveType(e.target.value)}
                   style={{ width: '100%', padding: '10px 14px', borderRadius: '10px', border: '1px solid #cbd5e1', fontSize: '0.88rem', color: '#0f172a', outline: 'none', background: '#f8fafc' }}
                 >
-                  <option value="Casual Leave">Casual Leave</option>
-                  <option value="Sick Leave">Sick Leave</option>
-                  <option value="Emergency Leave">Emergency Leave</option>
-                  <option value="Earned Leave">Earned / Annual Leave</option>
-                  <option value="Special Leave">Special / Maternity Leave</option>
-                  <option value="Other">Other</option>
+                  <option value="Casual Leave (CL)">Casual Leave (CL)</option>
+                  <option value="Loss of Pay (LOP)">Loss of Pay (LOP)</option>
                 </select>
               </div>
 
@@ -1489,91 +1562,179 @@ export default function StaffDashboard() {
 
               <form onSubmit={handleSubmitEventReport} style={{ display: 'flex', flexDirection: 'column', gap: '16px' }}>
                 <div>
-                  <label style={{ display: 'block', fontSize: '0.8rem', fontWeight: 600, color: '#475569', marginBottom: '6px' }}>Select Event</label>
+                  <label style={{ display: 'block', fontSize: '0.8rem', fontWeight: 600, color: '#475569', marginBottom: '6px' }}>Select Event Type</label>
                   <select 
                     value={selectedEventId}
                     onChange={(e) => setSelectedEventId(e.target.value)}
                     required
                     style={{ width: '100%', padding: '10px 14px', borderRadius: '10px', border: '1px solid #cbd5e1', fontSize: '0.9rem' }}
                   >
-                    <option value="">-- Select Event --</option>
+                    <option value="">-- Select Event Type --</option>
                     {eventsList.map(ev => (
                       <option key={ev.id} value={ev.id}>{ev.sno} - {ev.activity}</option>
                     ))}
                   </select>
                 </div>
-                
-                <div style={{ display: 'grid', gridTemplateColumns: '1fr', gap: '16px' }}>
+
+                <div>
+                  <label style={{ display: 'block', fontSize: '0.8rem', fontWeight: 600, color: '#475569', marginBottom: '6px' }}>Event Date</label>
+                  <input type="date" required value={eventFormData.event_date} onChange={e => setEventFormData({...eventFormData, event_date: e.target.value})} style={{ width: '100%', padding: '10px', borderRadius: '8px', border: '1px solid #cbd5e1' }} />
+                </div>
+
+                <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '16px' }}>
                   <div>
-                    <label style={{ display: 'block', fontSize: '0.8rem', fontWeight: 600, color: '#475569', marginBottom: '6px' }}>Number of Participants</label>
-                    <input type="number" required value={eventFormData.achieved_participants} onChange={e => setEventFormData({...eventFormData, achieved_participants: e.target.value})} style={{ width: '100%', padding: '10px', borderRadius: '8px', border: '1px solid #cbd5e1' }} />
+                    <label style={{ display: 'block', fontSize: '0.8rem', fontWeight: 600, color: '#475569', marginBottom: '6px' }}>Start Time</label>
+                    <input type="time" required value={eventFormData.start_time} onChange={e => setEventFormData({...eventFormData, start_time: e.target.value})} style={{ width: '100%', padding: '10px', borderRadius: '8px', border: '1px solid #cbd5e1' }} />
+                  </div>
+                  <div>
+                    <label style={{ display: 'block', fontSize: '0.8rem', fontWeight: 600, color: '#475569', marginBottom: '6px' }}>End Time</label>
+                    <input type="time" required value={eventFormData.end_time} onChange={e => setEventFormData({...eventFormData, end_time: e.target.value})} style={{ width: '100%', padding: '10px', borderRadius: '8px', border: '1px solid #cbd5e1' }} />
                   </div>
                 </div>
 
-                {!isCCMeeting && (
-                  <>
-                    <div>
-                      <label style={{ display: 'block', fontSize: '0.8rem', fontWeight: 600, color: '#475569', marginBottom: '6px' }}>Event Date</label>
-                      <input type="date" required value={eventFormData.event_date} onChange={e => setEventFormData({...eventFormData, event_date: e.target.value})} style={{ width: '100%', padding: '10px', borderRadius: '8px', border: '1px solid #cbd5e1' }} />
-                    </div>
+                <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '16px' }}>
+                  <div>
+                    <label style={{ display: 'block', fontSize: '0.8rem', fontWeight: 600, color: '#475569', marginBottom: '6px' }}>Village Name</label>
+                    <select
+                      required
+                      value={eventFormData.place}
+                      onChange={e => setEventFormData({ ...eventFormData, place: e.target.value, custom_place: e.target.value === 'Others' ? '' : eventFormData.custom_place })}
+                      style={{ width: '100%', padding: '10px', borderRadius: '8px', border: '1px solid #cbd5e1', backgroundColor: 'white' }}
+                    >
+                      <option value="">-- Select Village --</option>
+                      {VILLAGE_OPTIONS.map(v => (
+                        <option key={v} value={v}>{v}</option>
+                      ))}
+                    </select>
+                    {eventFormData.place === 'Others' && (
+                      <input
+                        type="text"
+                        required
+                        placeholder="Enter village / place name"
+                        value={eventFormData.custom_place}
+                        onChange={e => setEventFormData({ ...eventFormData, custom_place: e.target.value })}
+                        style={{ width: '100%', padding: '10px', borderRadius: '8px', border: '1px solid #cbd5e1', marginTop: '8px' }}
+                      />
+                    )}
+                  </div>
+                  <div>
+                    <label style={{ display: 'block', fontSize: '0.8rem', fontWeight: 600, color: '#475569', marginBottom: '6px' }}>Group Name</label>
+                    <select
+                      required
+                      value={eventFormData.group_name}
+                      onChange={e => setEventFormData({ ...eventFormData, group_name: e.target.value, custom_group: e.target.value === 'Others' ? '' : eventFormData.custom_group })}
+                      style={{ width: '100%', padding: '10px', borderRadius: '8px', border: '1px solid #cbd5e1', backgroundColor: 'white' }}
+                    >
+                      <option value="">-- Select Group --</option>
+                      <option value="VAZHAM Network">VAZHAM Network</option>
+                      <option value="Project Area Level">Project Area Level</option>
+                      <option value="Children's Club">Children's Club</option>
+                      <option value="Youth Group">Youth Group</option>
+                      <option value="SHG">SHG</option>
+                      {ccList.map(cc => (
+                        <option key={cc.id} value={cc.name}>{cc.name}</option>
+                      ))}
+                      <option value="Others">Others</option>
+                    </select>
+                    {eventFormData.group_name === 'Others' && (
+                      <input
+                        type="text"
+                        required
+                        placeholder="Enter group name"
+                        value={eventFormData.custom_group}
+                        onChange={e => setEventFormData({ ...eventFormData, custom_group: e.target.value })}
+                        style={{ width: '100%', padding: '10px', borderRadius: '8px', border: '1px solid #cbd5e1', marginTop: '8px' }}
+                      />
+                    )}
+                  </div>
+                </div>
 
-                    <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '16px' }}>
-                      <div>
-                        <label style={{ display: 'block', fontSize: '0.8rem', fontWeight: 600, color: '#475569', marginBottom: '6px' }}>Start Time</label>
-                        <input type="time" required value={eventFormData.start_time} onChange={e => setEventFormData({...eventFormData, start_time: e.target.value})} style={{ width: '100%', padding: '10px', borderRadius: '8px', border: '1px solid #cbd5e1' }} />
-                      </div>
-                      <div>
-                        <label style={{ display: 'block', fontSize: '0.8rem', fontWeight: 600, color: '#475569', marginBottom: '6px' }}>End Time</label>
-                        <input type="time" required value={eventFormData.end_time} onChange={e => setEventFormData({...eventFormData, end_time: e.target.value})} style={{ width: '100%', padding: '10px', borderRadius: '8px', border: '1px solid #cbd5e1' }} />
-                      </div>
-                    </div>
+                <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr 1fr', gap: '12px' }}>
+                  <div>
+                    <label style={{ display: 'block', fontSize: '0.8rem', fontWeight: 600, color: '#475569', marginBottom: '6px' }}>Male (M)</label>
+                    <input
+                      type="number"
+                      min="0"
+                      placeholder="0"
+                      value={eventFormData.male_participants}
+                      onChange={e => {
+                        const m = e.target.value;
+                        const f = eventFormData.female_participants;
+                        const total = (parseInt(m) || 0) + (parseInt(f) || 0);
+                        setEventFormData({ ...eventFormData, male_participants: m, achieved_participants: total.toString() });
+                      }}
+                      style={{ width: '100%', padding: '10px', borderRadius: '8px', border: '1px solid #cbd5e1' }}
+                    />
+                  </div>
+                  <div>
+                    <label style={{ display: 'block', fontSize: '0.8rem', fontWeight: 600, color: '#475569', marginBottom: '6px' }}>Female (F)</label>
+                    <input
+                      type="number"
+                      min="0"
+                      placeholder="0"
+                      value={eventFormData.female_participants}
+                      onChange={e => {
+                        const f = e.target.value;
+                        const m = eventFormData.male_participants;
+                        const total = (parseInt(m) || 0) + (parseInt(f) || 0);
+                        setEventFormData({ ...eventFormData, female_participants: f, achieved_participants: total.toString() });
+                      }}
+                      style={{ width: '100%', padding: '10px', borderRadius: '8px', border: '1px solid #cbd5e1' }}
+                    />
+                  </div>
+                  <div>
+                    <label style={{ display: 'block', fontSize: '0.8rem', fontWeight: 600, color: '#475569', marginBottom: '6px' }}>Total (T)</label>
+                    <input
+                      type="number"
+                      min="0"
+                      required
+                      placeholder="0"
+                      value={eventFormData.achieved_participants}
+                      onChange={e => setEventFormData({ ...eventFormData, achieved_participants: e.target.value })}
+                      style={{ width: '100%', padding: '10px', borderRadius: '8px', border: '1px solid #cbd5e1' }}
+                    />
+                  </div>
+                </div>
 
-                    <div>
-                      <label style={{ display: 'block', fontSize: '0.8rem', fontWeight: 600, color: '#475569', marginBottom: '6px' }}>Place</label>
-                      <input type="text" required value={eventFormData.place} onChange={e => setEventFormData({...eventFormData, place: e.target.value})} style={{ width: '100%', padding: '10px', borderRadius: '8px', border: '1px solid #cbd5e1' }} placeholder="E.g. Community Hall" />
-                    </div>
+                <div>
+                  <label style={{ display: 'block', fontSize: '0.8rem', fontWeight: 600, color: '#475569', marginBottom: '6px' }}>Staff Name</label>
+                  <select required value={eventFormData.staff_name} onChange={e => setEventFormData({...eventFormData, staff_name: e.target.value})} style={{ width: '100%', padding: '10px', borderRadius: '8px', border: '1px solid #cbd5e1', backgroundColor: 'white' }}>
+                    <option value="">-- Select Staff Member --</option>
+                    {staffUsersList.map(staff => (
+                      <option key={staff.id} value={staff.name}>{staff.name}</option>
+                    ))}
+                  </select>
 
-                    <div>
-                      <label style={{ display: 'block', fontSize: '0.8rem', fontWeight: 600, color: '#475569', marginBottom: '6px' }}>Staff Name</label>
-                      <select required value={eventFormData.staff_name} onChange={e => setEventFormData({...eventFormData, staff_name: e.target.value})} style={{ width: '100%', padding: '10px', borderRadius: '8px', border: '1px solid #cbd5e1', backgroundColor: 'white' }}>
-                        <option value="">-- Select Staff Member --</option>
-                        {staffUsersList.map(staff => (
-                          <option key={staff.id} value={staff.name}>{staff.name}</option>
-                        ))}
-                      </select>
+                  <label style={{ display: 'block', fontSize: '0.8rem', fontWeight: 600, color: '#475569', marginBottom: '6px', marginTop: '12px' }}>Resource Person</label>
+                  <input type="text" required value={eventFormData.resource_person} onChange={e => setEventFormData({...eventFormData, resource_person: e.target.value})} style={{ width: '100%', padding: '10px', borderRadius: '8px', border: '1px solid #cbd5e1' }} placeholder="E.g. Dr. John Doe" />
+                </div>
 
-                      <label style={{ display: 'block', fontSize: '0.8rem', fontWeight: 600, color: '#475569', marginBottom: '6px', marginTop: '12px' }}>Resource Person</label>
-                      <input type="text" required value={eventFormData.resource_person} onChange={e => setEventFormData({...eventFormData, resource_person: e.target.value})} style={{ width: '100%', padding: '10px', borderRadius: '8px', border: '1px solid #cbd5e1' }} placeholder="E.g. Dr. John Doe" />
-                    </div>
-
-                    <div>
-                      <label style={{ display: 'block', fontSize: '0.8rem', fontWeight: 600, color: '#475569', marginBottom: '6px' }}>Add Images</label>
-                      <div style={{ display: 'flex', gap: '10px', alignItems: 'center' }}>
-                        <label style={{ display: 'flex', alignItems: 'center', gap: '6px', background: '#f1f5f9', padding: '8px 12px', borderRadius: '8px', cursor: 'pointer', border: '1px solid #cbd5e1', fontSize: '0.85rem', fontWeight: 600 }}>
-                          <Upload size={16} /> Upload Image
-                          <input type="file" multiple accept="image/*" onChange={handleEventImageUpload} style={{ display: 'none' }} />
-                        </label>
-                        {eventUploading && <span style={{ fontSize: '0.8rem', color: '#f59e0b', fontWeight: 600 }}>Uploading...</span>}
-                      </div>
-                      {eventFormData.images.length > 0 && (
-                        <div style={{ display: 'flex', gap: '10px', marginTop: '10px', flexWrap: 'wrap' }}>
-                          {eventFormData.images.map((url, i) => (
-                            <div key={i} style={{ position: 'relative' }}>
-                              <img src={url} alt="upload" style={{ width: '60px', height: '60px', objectFit: 'cover', borderRadius: '8px', border: '1px solid #cbd5e1' }} />
-                              <button
-                                type="button"
-                                onClick={() => setEventFormData(prev => ({ ...prev, images: prev.images.filter((_, idx) => idx !== i) }))}
-                                style={{ position: 'absolute', top: '-6px', right: '-6px', background: 'white', color: '#ef4444', border: '1px solid #ef4444', borderRadius: '50%', width: '18px', height: '18px', display: 'flex', alignItems: 'center', justifyContent: 'center', cursor: 'pointer', padding: 0 }}
-                              >
-                                <X size={12} />
-                              </button>
-                            </div>
-                          ))}
+                <div>
+                  <label style={{ display: 'block', fontSize: '0.8rem', fontWeight: 600, color: '#475569', marginBottom: '6px' }}>Add Images</label>
+                  <div style={{ display: 'flex', gap: '10px', alignItems: 'center' }}>
+                    <label style={{ display: 'flex', alignItems: 'center', gap: '6px', background: '#f1f5f9', padding: '8px 12px', borderRadius: '8px', cursor: 'pointer', border: '1px solid #cbd5e1', fontSize: '0.85rem', fontWeight: 600 }}>
+                      <Upload size={16} /> Upload Image
+                      <input type="file" multiple accept="image/*" onChange={handleEventImageUpload} style={{ display: 'none' }} />
+                    </label>
+                    {eventUploading && <span style={{ fontSize: '0.8rem', color: '#f59e0b', fontWeight: 600 }}>Uploading...</span>}
+                  </div>
+                  {eventFormData.images.length > 0 && (
+                    <div style={{ display: 'flex', gap: '10px', marginTop: '10px', flexWrap: 'wrap' }}>
+                      {eventFormData.images.map((url, i) => (
+                        <div key={i} style={{ position: 'relative' }}>
+                          <img src={url} alt="upload" style={{ width: '60px', height: '60px', objectFit: 'cover', borderRadius: '8px', border: '1px solid #cbd5e1' }} />
+                          <button
+                            type="button"
+                            onClick={() => setEventFormData(prev => ({ ...prev, images: prev.images.filter((_, idx) => idx !== i) }))}
+                            style={{ position: 'absolute', top: '-6px', right: '-6px', background: 'white', color: '#ef4444', border: '1px solid #ef4444', borderRadius: '50%', width: '18px', height: '18px', display: 'flex', alignItems: 'center', justifyContent: 'center', cursor: 'pointer', padding: 0 }}
+                          >
+                            <X size={12} />
+                          </button>
                         </div>
-                      )}
+                      ))}
                     </div>
-                  </>
-                )}
+                  )}
+                </div>
 
                 <div style={{ display: 'flex', gap: '10px', justifyContent: 'flex-end', marginTop: '10px' }}>
                   <button type="button" onClick={() => setIsEventModalOpen(false)} style={{ padding: '10px 18px', borderRadius: '10px', border: '1px solid #cbd5e1', background: 'white', color: '#475569', fontWeight: 600, fontSize: '0.85rem', cursor: 'pointer' }}>Cancel</button>
@@ -1621,6 +1782,7 @@ export default function StaffDashboard() {
                         const cc = ccList.find(c => c.id === id);
                         if (cc) {
                           setCcFormData({
+                            meeting_date: new Date().toISOString().split('T')[0],
                             participants_count: '',
                             start_date: '',
                             end_date: '',
@@ -1638,14 +1800,19 @@ export default function StaffDashboard() {
                     </select>
                   </div>
 
+                  <div style={{ display: 'flex', flexDirection: 'column', gap: '6px' }}>
+                    <label style={{ fontSize: '0.8rem', fontWeight: 700, color: '#475569', textTransform: 'uppercase' }}>Date of Meeting</label>
+                    <input type="date" value={ccFormData.meeting_date} onChange={e => setCcFormData({ ...ccFormData, meeting_date: e.target.value })} style={{ padding: '10px', border: '1.5px solid #cbd5e1', borderRadius: '8px', fontSize: '0.9rem', outline: 'none', background: 'white' }} />
+                  </div>
+
                   <div style={{ display: 'flex', gap: '16px' }}>
                       <div style={{ display: 'flex', flexDirection: 'column', gap: '6px', flex: 1 }}>
                         <label style={{ fontSize: '0.8rem', fontWeight: 700, color: '#475569', textTransform: 'uppercase' }}>Start Time</label>
-                        <input type="datetime-local" value={ccFormData.start_date} onChange={e => setCcFormData({ ...ccFormData, start_date: e.target.value })} style={{ padding: '10px', border: '1.5px solid #cbd5e1', borderRadius: '8px', fontSize: '0.9rem', outline: 'none' }} />
+                        <input type="time" value={ccFormData.start_date} onChange={e => setCcFormData({ ...ccFormData, start_date: e.target.value })} style={{ padding: '10px', border: '1.5px solid #cbd5e1', borderRadius: '8px', fontSize: '0.9rem', outline: 'none', background: 'white' }} />
                       </div>
                       <div style={{ display: 'flex', flexDirection: 'column', gap: '6px', flex: 1 }}>
                         <label style={{ fontSize: '0.8rem', fontWeight: 700, color: '#475569', textTransform: 'uppercase' }}>End Time</label>
-                        <input type="datetime-local" value={ccFormData.end_date} onChange={e => setCcFormData({ ...ccFormData, end_date: e.target.value })} style={{ padding: '10px', border: '1.5px solid #cbd5e1', borderRadius: '8px', fontSize: '0.9rem', outline: 'none' }} />
+                        <input type="time" value={ccFormData.end_date} onChange={e => setCcFormData({ ...ccFormData, end_date: e.target.value })} style={{ padding: '10px', border: '1.5px solid #cbd5e1', borderRadius: '8px', fontSize: '0.9rem', outline: 'none', background: 'white' }} />
                       </div>
                     </div>
 

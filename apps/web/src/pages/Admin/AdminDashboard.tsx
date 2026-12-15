@@ -420,6 +420,76 @@ const uploadEventImage = async (file: File, eventId: string): Promise<string> =>
   }
 };
 
+const formatDateDashes = (dateInput?: string | null): string => {
+  if (!dateInput) return '—';
+  const raw = String(dateInput).trim();
+  if (/^\d{4}-\d{2}-\d{2}$/.test(raw)) {
+    const [y, m, d] = raw.split('-');
+    return `${d}-${m}-${y}`;
+  }
+  const dt = new Date(raw);
+  if (isNaN(dt.getTime())) return raw;
+  const day = String(dt.getDate()).padStart(2, '0');
+  const month = String(dt.getMonth() + 1).padStart(2, '0');
+  const year = dt.getFullYear();
+  return `${day}-${month}-${year}`;
+};
+
+const formatTime12Hr = (timeInput?: string | null): string => {
+  if (!timeInput) return '—';
+  const raw = String(timeInput).trim();
+  if (!raw) return '—';
+  if (/am|pm/i.test(raw)) return raw;
+  let hhmm = raw;
+  if (raw.includes('T')) {
+    hhmm = raw.split('T')[1].slice(0, 5);
+  }
+  const match = hhmm.match(/^(\d{1,2}):(\d{2})/);
+  if (!match) return raw;
+  let h = parseInt(match[1], 10);
+  const m = match[2];
+  const period = h >= 12 ? 'PM' : 'AM';
+  h = h % 12 || 12;
+  return `${String(h).padStart(2, '0')}:${m} ${period}`;
+};
+
+const parseEventReportRow = (row: any, eventsList: any[]) => {
+  let meta: any = {};
+  let cleanResourcePerson = row.resource_person || '';
+  if (cleanResourcePerson.includes('||META:')) {
+    const parts = cleanResourcePerson.split('||META:');
+    cleanResourcePerson = parts[0].trim();
+    try {
+      meta = JSON.parse(parts[1]);
+    } catch (e) {}
+  }
+  const parentEvent = eventsList.find(ev => ev.id === row.event_id);
+  const villageName = row.village || row.place || '—';
+  const groupName = row.group_name || meta.group || '—';
+  const staffName = row.staff_name || meta.staff || row.staff_email || '—';
+  const eventType = row.event_type || parentEvent?.activity || '—';
+  const maleCount = Number(row.male_participants ?? meta.m ?? 0) || 0;
+  const femaleCount = Number(row.female_participants ?? meta.f ?? 0) || 0;
+  const totalCount = Number(row.achieved_participants ?? (maleCount + femaleCount)) || 0;
+  const images: string[] = Array.isArray(row.images)
+    ? row.images
+    : (typeof row.images === 'string' && row.images.trim() ? [row.images] : []);
+
+  return {
+    ...row,
+    cleanResourcePerson,
+    villageName,
+    groupName,
+    staffName,
+    eventType,
+    maleCount,
+    femaleCount,
+    totalCount,
+    images,
+    parentEvent,
+  };
+};
+
 // ─── DB & UI Entity Mapping Helpers ─────────────────────────────────
 const mapDbEventToUi = (db: any) => ({
   id: db.id,
@@ -1584,22 +1654,23 @@ function EditSeaMemberModal({ member, onClose, onSave }: EditSeaMemberModalProps
 }
 
 // ─── Staff & Event Details Modal ───────────────────────────────────
-function StaffDetailsModal({ onClose, initialTab = 'staff' }: { onClose: () => void, initialTab?: 'staff' | 'events' | 'documents' | 'schemes' | 'collectives' | 'attendance' | 'services' | 'sea_members' }) {
+function StaffDetailsModal({ onClose, initialTab = 'staff' }: { onClose: () => void, initialTab?: 'staff' | 'events' | 'collectives' | 'attendance' | 'sea_members' }) {
   const [activeTab, setActiveTab] = useState(initialTab);
   
   // ─── ALL STATE DECLARATIONS FIRST ────────────────────────────
   const [eventsList, setEventsList] = useState<any[]>([]);
+  const [eventReportsList, setEventReportsList] = useState<any[]>([]);
   const [staffList, setStaffList] = useState<any[]>([]);
-  const [documentsList, setDocumentsList] = useState<any[]>([]);
-  const [schemesList, setSchemesList] = useState<any[]>([]);
   const [collectivesList, setCollectivesList] = useState<any[]>([]);
   const [ccMeetingsLog, setCcMeetingsLog] = useState<any[]>([]);
-  const [ccSubTab, setCcSubTab] = useState<'overview' | 'monthly' | 'staff_wise' | 'yearly'>('overview');
-  const [ccMonthFilter, setCcMonthFilter] = useState<string>(`${new Date().getFullYear()}-${(new Date().getMonth() + 1).toString().padStart(2, '0')}`);
-  const [ccYearFilter, setCcYearFilter] = useState<string>(new Date().getFullYear().toString());
-  const [ccStaffFilter, setCcStaffFilter] = useState<string>('all');
+  const [ccSubTab, setCcSubTab] = useState<'meetings' | 'groups'>('meetings');
+  const [ccGroupFilter, setCcGroupFilter] = useState<string>('all');
+  const [ccFromDate, setCcFromDate] = useState<string>('');
+  const [ccToDate, setCcToDate] = useState<string>('');
+  const [appliedCcFilters, setAppliedCcFilters] = useState({ group: 'all', fromDate: '', toDate: '' });
   const [isEditCcLogModalOpen, setIsEditCcLogModalOpen] = useState(false);
   const [editingCcLog, setEditingCcLog] = useState<any>(null);
+  const [viewingCcLog, setViewingCcLog] = useState<any>(null);
   const [previewImageUrl, setPreviewImageUrl] = useState<string | null>(null);
   const [editingAttendance, setEditingAttendance] = useState<any>(null);
   const [holidays, setHolidays] = useState<any[]>([]);
@@ -1613,7 +1684,6 @@ function StaffDetailsModal({ onClose, initialTab = 'staff' }: { onClose: () => v
   const [attendanceSelectedDate, setAttendanceSelectedDate] = useState<string>(new Date().toISOString().split('T')[0]);
   const [attendanceMonth, setAttendanceMonth] = useState<string>(String(new Date().getMonth()));
   const [attendanceYear, setAttendanceYear] = useState<string>(String(new Date().getFullYear()));
-  const [servicesList, setServicesList] = useState<any[]>([]);
   const [seaMembersList, setSeaMembersList] = useState<any[]>([]);
   const [selectedSeaMember, setSelectedSeaMember] = useState<any | null>(null);
   const [loading, setLoading] = useState(true);
@@ -1622,19 +1692,32 @@ function StaffDetailsModal({ onClose, initialTab = 'staff' }: { onClose: () => v
   const [editingEvent, setEditingEvent] = useState<any | null>(null);
   const [isEditEventOpen, setIsEditEventOpen] = useState(false);
   const [detailedEvent, setDetailedEvent] = useState<any | null>(null);
-  const [eventSubTab, setEventSubTab] = useState<'summary' | 'staff_wise'>('summary');
+  const [eventSubTab, setEventSubTab] = useState<'detailed_report' | 'summary' | 'staff_wise'>('detailed_report');
   const [eventStartDate, setEventStartDate] = useState<string>('');
   const [eventEndDate, setEventEndDate] = useState<string>('');
+  const [evReportFromDate, setEvReportFromDate] = useState<string>('');
+  const [evReportToDate, setEvReportToDate] = useState<string>('');
+  const [evReportVillage, setEvReportVillage] = useState<string>('all');
+  const [evReportGroup, setEvReportGroup] = useState<string>('all');
+  const [evReportType, setEvReportType] = useState<string>('all');
+  const [evReportStaff, setEvReportStaff] = useState<string>('all');
+  const [evReportMonth, setEvReportMonth] = useState<string>('all');
+  const [appliedEvFilters, setAppliedEvFilters] = useState({
+    fromDate: '',
+    toDate: '',
+    village: 'all',
+    group: 'all',
+    eventType: 'all',
+    staff: 'all',
+    month: 'all'
+  });
+  const [viewingEventReport, setViewingEventReport] = useState<any | null>(null);
+  const [editingEventReport, setEditingEventReport] = useState<any | null>(null);
+  const [isEditEventReportOpen, setIsEditEventReportOpen] = useState(false);
   const [editingStaff, setEditingStaff] = useState<any | null>(null);
   const [isEditStaffOpen, setIsEditStaffOpen] = useState(false);
-  const [editingDoc, setEditingDoc] = useState<any | null>(null);
-  const [isEditDocOpen, setIsEditDocOpen] = useState(false);
-  const [editingScheme, setEditingScheme] = useState<any | null>(null);
-  const [isEditSchemeOpen, setIsEditSchemeOpen] = useState(false);
   const [editingCollective, setEditingCollective] = useState<any | null>(null);
   const [isEditCollectiveOpen, setIsEditCollectiveOpen] = useState(false);
-  const [editingService, setEditingService] = useState<any | null>(null);
-  const [isEditServiceOpen, setIsEditServiceOpen] = useState(false);
   const [editingSeaMember, setEditingSeaMember] = useState<any | null>(null);
   const [isEditSeaMemberOpen, setIsEditSeaMemberOpen] = useState(false);
 
@@ -1672,27 +1755,30 @@ function StaffDetailsModal({ onClose, initialTab = 'staff' }: { onClose: () => v
   };
 
   const getFilteredCcMeetings = () => {
-    // Only show CC Meetings for staff members that exist in the system
-    let filtered = ccMeetingsLog.filter(l => {
-      const staffEmail = (l.staff_email || '').toLowerCase();
-      return staffList.some(s => (s.email || '').toLowerCase() === staffEmail);
-    });
-    
-    if (ccSubTab === 'month' || ccSubTab === 'year') {
-      if (ccYearFilter) {
-        filtered = filtered.filter(l => l.meeting_date && l.meeting_date.startsWith(ccYearFilter));
-      }
-      if (ccSubTab === 'month' && ccMonthFilter) {
-        const monthStr = ccMonthFilter.padStart(2, '0');
-        filtered = filtered.filter(l => l.meeting_date && l.meeting_date.includes('-' + monthStr + '-'));
-      }
-    } else if (ccSubTab === 'staff') {
-      if (ccStaffFilter && ccStaffFilter !== 'all') {
-        const staffObj = staffList.find(s => s.id === ccStaffFilter);
-        if (staffObj) {
-          filtered = filtered.filter(l => l.staff_email === staffObj.email);
-        }
-      }
+    let filtered = [...ccMeetingsLog];
+    if (appliedCcFilters.group && appliedCcFilters.group !== 'all') {
+      filtered = filtered.filter(l =>
+        (l.collective_name || '').toLowerCase() === appliedCcFilters.group.toLowerCase() ||
+        l.collective_id === appliedCcFilters.group
+      );
+    }
+    if (appliedCcFilters.fromDate) {
+      const from = new Date(appliedCcFilters.fromDate);
+      from.setHours(0, 0, 0, 0);
+      filtered = filtered.filter(l => {
+        if (!l.meeting_date) return false;
+        const d = new Date(l.meeting_date);
+        return !isNaN(d.getTime()) && d >= from;
+      });
+    }
+    if (appliedCcFilters.toDate) {
+      const to = new Date(appliedCcFilters.toDate);
+      to.setHours(23, 59, 59, 999);
+      filtered = filtered.filter(l => {
+        if (!l.meeting_date) return false;
+        const d = new Date(l.meeting_date);
+        return !isNaN(d.getTime()) && d <= to;
+      });
     }
     return filtered;
   };
@@ -1770,23 +1856,24 @@ function StaffDetailsModal({ onClose, initialTab = 'staff' }: { onClose: () => v
       const { data: dbEvents, error: evErr } = await supabase.from('events').select('*').order('sno', { ascending: true });
       if (evErr) throw evErr;
       
+      const { data: dbEventReports } = await supabase.from('event_reports').select('*').order('event_date', { ascending: false }).order('created_at', { ascending: false });
       const { data: dbStaff } = await supabase.from('staff_details').select('*').order('sno', { ascending: true });
       const { data: dbStaffUsers } = await supabase.from('staff_users').select('*');
       const { data: dbCollectives } = await supabase.from('community_collectives').select('*').order('sno', { ascending: true });
-      const { data: dbCcLogs } = await supabase.from('cc_meetings_log').select('*').order('created_at', { ascending: false });
-      const { data: dbDocs } = await supabase.from('documents_list').select('*').order('sno', { ascending: true });
-      const { data: dbSchemes } = await supabase.from('schemes_list').select('*').order('sno', { ascending: true });
+      const { data: dbCcLogs } = await supabase.from('cc_meetings_log').select('*').order('meeting_date', { ascending: false }).order('created_at', { ascending: false });
       const { data: dbAttendance } = await supabase.from('staff_attendance').select('*').order('login_time', { ascending: false });
-      const { data: dbServices } = await supabase.from('other_services_list').select('*').order('sno', { ascending: true });
       const { data: dbSeaMembers } = await supabase.from('sea_members_list').select('*');
-        const { data: dbHolidays } = await supabase.from('holidays').select('*');
-        if (dbHolidays) setHolidays(dbHolidays);
+      const { data: dbHolidays } = await supabase.from('holidays').select('*');
+      if (dbHolidays) setHolidays(dbHolidays);
 
-
-      
-      setEventsList(dbEvents && dbEvents.length > 0 ? dbEvents.map(mapDbEventToUi) : EVENT_DETAILS);
+      const loadedEvents = dbEvents && dbEvents.length > 0 ? dbEvents.map(mapDbEventToUi) : EVENT_DETAILS;
+      setEventsList(loadedEvents);
       if (dbEvents && dbEvents.length > 0) {
-        localStorage.setItem('care_portal_events', JSON.stringify(dbEvents.map(mapDbEventToUi)));
+        localStorage.setItem('care_portal_events', JSON.stringify(loadedEvents));
+      }
+      setEventReportsList(dbEventReports || []);
+      if (dbEventReports) {
+        localStorage.setItem('care_event_reports', JSON.stringify(dbEventReports));
       }
       
       if (dbStaffUsers && dbStaffUsers.length > 0) {
@@ -1810,6 +1897,8 @@ function StaffDetailsModal({ onClose, initialTab = 'staff' }: { onClose: () => v
       if (dbCcLogs && dbCcLogs.length > 0) {
         setCcMeetingsLog(dbCcLogs);
         localStorage.setItem('care_cc_meetings_log', JSON.stringify(dbCcLogs));
+      } else {
+        setCcMeetingsLog([]);
       }
 
       if (dbSeaMembers && dbSeaMembers.length > 0) {
@@ -1818,23 +1907,6 @@ function StaffDetailsModal({ onClose, initialTab = 'staff' }: { onClose: () => v
       }
       
       setCollectivesList(dbCollectives && dbCollectives.length > 0 ? dbCollectives : INITIAL_COLLECTIVES);
-      setDocumentsList(dbDocs && dbDocs.length > 0 ? dbDocs : INITIAL_DOCUMENTS_LIST);
-      setSchemesList(dbSchemes && dbSchemes.length > 0 ? dbSchemes : INITIAL_SCHEMES_LIST);
-      
-      const localServicesStr = localStorage.getItem('care_portal_other_services');
-      let localServicesArr: any[] = [];
-      if (localServicesStr) {
-        try { localServicesArr = JSON.parse(localServicesStr); } catch(e) {}
-      }
-      const servicesMap = new Map<string, any>();
-      INITIAL_OTHER_SERVICES.forEach(s => servicesMap.set(s.name.toLowerCase().trim(), s));
-      localServicesArr.forEach(s => { if (s?.name) servicesMap.set(s.name.toLowerCase().trim(), s); });
-      if (dbServices && dbServices.length > 0) {
-        dbServices.forEach((s: any) => { if (s?.name) servicesMap.set(s.name.toLowerCase().trim(), s); });
-      }
-      const combinedServices = Array.from(servicesMap.values());
-      setServicesList(combinedServices);
-      localStorage.setItem('care_portal_other_services', JSON.stringify(combinedServices));
       setAttendanceList(dbAttendance || []);
       
       if (dbSeaMembers && dbSeaMembers.length > 0) {
@@ -1852,6 +1924,9 @@ function StaffDetailsModal({ onClose, initialTab = 'staff' }: { onClose: () => v
       
       const localEvents = localStorage.getItem('care_portal_events');
       setEventsList(localEvents ? JSON.parse(localEvents) : EVENT_DETAILS);
+
+      const localEventReports = localStorage.getItem('care_event_reports');
+      setEventReportsList(localEventReports ? JSON.parse(localEventReports) : []);
       
       const localStaff = localStorage.getItem('care_portal_staff');
       setStaffList(localStaff ? JSON.parse(localStaff) : INITIAL_STAFF_DETAILS);
@@ -1861,15 +1936,6 @@ function StaffDetailsModal({ onClose, initialTab = 'staff' }: { onClose: () => v
       
       const localCcLogs = localStorage.getItem('care_cc_meetings_log');
       setCcMeetingsLog(localCcLogs ? JSON.parse(localCcLogs) : []);
-      
-      const localDocs = localStorage.getItem('care_portal_documents_list');
-      setDocumentsList(localDocs ? JSON.parse(localDocs) : INITIAL_DOCUMENTS_LIST);
-      
-      const localSchemes = localStorage.getItem('care_portal_schemes_list');
-      setSchemesList(localSchemes ? JSON.parse(localSchemes) : INITIAL_SCHEMES_LIST);
-      
-      const localServices = localStorage.getItem('care_portal_other_services');
-      setServicesList(localServices ? JSON.parse(localServices) : INITIAL_OTHER_SERVICES);
       
       const localAttendance = localStorage.getItem('care_attendance_logs');
       setAttendanceList(localAttendance ? JSON.parse(localAttendance) : []);
@@ -2057,95 +2123,88 @@ function StaffDetailsModal({ onClose, initialTab = 'staff' }: { onClose: () => v
     }
   };
 
-  // CRUD actions for Documents
-  const handleSaveDoc = async (docData: any) => {
-    const isNew = !docData.id;
-    const finalId = docData.id || 'doc-' + Date.now();
-    const preparedData = { ...docData, id: finalId };
-    
-    if (isUsingDb) {
-      try {
-        const supabase = getSupabase() as any;
-        const dbObj = { sno: preparedData.sno, name: preparedData.name, description: preparedData.description };
-        if (isNew) {
-          await supabase.from('documents_list').insert([dbObj]);
-        } else {
-          await supabase.from('documents_list').update(dbObj).eq('id', preparedData.id);
+  // CRUD actions for Event Reports (Detailed Report)
+  const handleSaveEventReport = async (reportData: any) => {
+    try {
+      const supabase = getSupabase() as any;
+      const maleCount = parseInt(reportData.maleCount, 10) || 0;
+      const femaleCount = parseInt(reportData.femaleCount, 10) || 0;
+      const totalCount = reportData.totalCount !== '' && reportData.totalCount !== undefined
+        ? (parseInt(reportData.totalCount, 10) || 0)
+        : (maleCount + femaleCount);
+
+      const updatePayload: any = {
+        event_id: reportData.event_id,
+        event_date: reportData.event_date || null,
+        start_time: reportData.start_time || null,
+        end_time: reportData.end_time || null,
+        place: reportData.villageName || null,
+        village: reportData.villageName || null,
+        group_name: reportData.groupName || null,
+        staff_name: reportData.staffName || null,
+        event_type: reportData.eventType || null,
+        male_participants: maleCount,
+        female_participants: femaleCount,
+        achieved_participants: totalCount,
+        resource_person: reportData.cleanResourcePerson || null,
+      };
+
+      let { error } = await supabase.from('event_reports').update(updatePayload).eq('id', reportData.id);
+      if (error && (error.code === 'PGRST204' || error.message?.includes('column') || error.message?.includes('schema cache'))) {
+        const fallbackMeta = JSON.stringify({
+          group: reportData.groupName || '',
+          m: maleCount,
+          f: femaleCount,
+          staff: reportData.staffName || ''
+        });
+        const cleanRp = reportData.cleanResourcePerson || '';
+        const fallbackPayload: any = {
+          event_id: reportData.event_id,
+          event_date: reportData.event_date || null,
+          start_time: reportData.start_time || null,
+          end_time: reportData.end_time || null,
+          place: reportData.villageName || null,
+          achieved_participants: totalCount,
+          resource_person: `${cleanRp}${cleanRp ? ' ' : ''}||META:${fallbackMeta}`,
+        };
+        if (reportData.staffName && !error.message?.includes('staff_name')) {
+          fallbackPayload.staff_name = reportData.staffName;
         }
-        await loadData();
-      } catch (err) {
-        console.error("Failed to save document:", err);
+        const retryRes = await supabase.from('event_reports').update(fallbackPayload).eq('id', reportData.id);
+        error = retryRes.error;
       }
-    } else {
-      const updated = isNew 
-        ? [...documentsList, preparedData] 
-        : documentsList.map(d => d.id === preparedData.id ? preparedData : d);
-      setDocumentsList(updated);
-      localStorage.setItem('care_portal_documents_list', JSON.stringify(updated));
-    }
-    setIsEditDocOpen(false);
-  };
 
-  const handleDeleteDoc = async (id: string) => {
-    if (!window.confirm("Are you sure you want to delete this document type?")) return;
-    if (isUsingDb) {
-      try {
-        const supabase = getSupabase() as any;
-        await supabase.from('documents_list').delete().eq('id', id);
-        await loadData();
-      } catch (err) {
-        console.error("Failed to delete document:", err);
-      }
-    } else {
-      const updated = documentsList.filter(d => d.id !== id);
-      setDocumentsList(updated);
-      localStorage.setItem('care_portal_documents_list', JSON.stringify(updated));
+      if (error) throw error;
+      setIsEditEventReportOpen(false);
+      setEditingEventReport(null);
+      await loadData();
+    } catch (err: any) {
+      console.error("Failed to update event report:", err);
+      alert("Failed to update event report: " + (err?.message || 'Error occurred'));
     }
   };
 
-  // CRUD actions for Schemes
-  const handleSaveScheme = async (schemeData: any) => {
-    const isNew = !schemeData.id;
-    const finalId = schemeData.id || 'sch-' + Date.now();
-    const preparedData = { ...schemeData, id: finalId };
-    
-    if (isUsingDb) {
-      try {
-        const supabase = getSupabase() as any;
-        const dbObj = { sno: preparedData.sno, name: preparedData.name, description: preparedData.description };
-        if (isNew) {
-          await supabase.from('schemes_list').insert([dbObj]);
-        } else {
-          await supabase.from('schemes_list').update(dbObj).eq('id', preparedData.id);
+  const handleDeleteEventReport = async (report: any, e: React.MouseEvent) => {
+    e.stopPropagation();
+    if (!window.confirm("Are you sure you want to delete this event report?")) return;
+    try {
+      const supabase = getSupabase() as any;
+      const { error } = await supabase.from('event_reports').delete().eq('id', report.id);
+      if (error) throw error;
+
+      if (report.event_id) {
+        const { data: evData } = await supabase.from('events').select('achieved_programs, achieved_participants').eq('id', report.event_id).single();
+        if (evData) {
+          await supabase.from('events').update({
+            achieved_programs: Math.max(0, (evData.achieved_programs || 0) - 1),
+            achieved_participants: Math.max(0, (evData.achieved_participants || 0) - (report.totalCount || report.achieved_participants || 0))
+          }).eq('id', report.event_id);
         }
-        await loadData();
-      } catch (err) {
-        console.error("Failed to save scheme:", err);
       }
-    } else {
-      const updated = isNew 
-        ? [...schemesList, preparedData] 
-        : schemesList.map(s => s.id === preparedData.id ? preparedData : s);
-      setSchemesList(updated);
-      localStorage.setItem('care_portal_schemes_list', JSON.stringify(updated));
-    }
-    setIsEditSchemeOpen(false);
-  };
-
-  const handleDeleteScheme = async (id: string) => {
-    if (!window.confirm("Are you sure you want to delete this scheme?")) return;
-    if (isUsingDb) {
-      try {
-        const supabase = getSupabase() as any;
-        await supabase.from('schemes_list').delete().eq('id', id);
-        await loadData();
-      } catch (err) {
-        console.error("Failed to delete scheme:", err);
-      }
-    } else {
-      const updated = schemesList.filter(s => s.id !== id);
-      setSchemesList(updated);
-      localStorage.setItem('care_portal_schemes_list', JSON.stringify(updated));
+      await loadData();
+    } catch (err: any) {
+      console.error("Failed to delete event report:", err);
+      alert("Failed to delete event report: " + (err?.message || 'Error occurred'));
     }
   };
 
@@ -2158,7 +2217,13 @@ function StaffDetailsModal({ onClose, initialTab = 'staff' }: { onClose: () => v
     if (isUsingDb) {
       try {
         const supabase = getSupabase() as any;
-        const dbObj = { sno: preparedData.sno, name: preparedData.name, meetings_conducted: preparedData.meetings_conducted, participants_count: preparedData.participants_count };
+        const dbObj = {
+          sno: preparedData.sno,
+          name: preparedData.name,
+          membership_count: preparedData.membership_count || 0,
+          meetings_conducted: preparedData.meetings_conducted || 0,
+          participants_count: preparedData.participants_count || 0
+        };
         if (isNew) {
           await supabase.from('community_collectives').insert([dbObj]);
         } else {
@@ -2195,6 +2260,7 @@ function StaffDetailsModal({ onClose, initialTab = 'staff' }: { onClose: () => v
     try {
       const supabase = getSupabase() as any;
       await supabase.from('cc_meetings_log').update({
+        collective_name: editingCcLog.collective_name,
         start_date: editingCcLog.start_date,
         end_date: editingCcLog.end_date,
         village: editingCcLog.village,
@@ -2223,53 +2289,6 @@ function StaffDetailsModal({ onClose, initialTab = 'staff' }: { onClose: () => v
       const updated = collectivesList.filter(c => c.id !== id);
       setCollectivesList(updated);
       localStorage.setItem('care_portal_collectives', JSON.stringify(updated));
-    }
-  };
-
-  // CRUD actions for Other Services
-  const handleSaveService = async (serviceData: any) => {
-    const isNew = !serviceData.id;
-    const finalId = serviceData.id || 'os-' + Date.now();
-    const preparedData = { ...serviceData, id: finalId };
-    
-    // Always update local state & localStorage first for instant responsiveness
-    const updated = isNew 
-      ? [...servicesList, preparedData] 
-      : servicesList.map(s => s.id === preparedData.id ? preparedData : s);
-    setServicesList(updated);
-    localStorage.setItem('care_portal_other_services', JSON.stringify(updated));
-
-    if (isUsingDb) {
-      try {
-        const supabase = getSupabase() as any;
-        const dbObj = { sno: preparedData.sno || '', name: preparedData.name, description: preparedData.description || '' };
-        if (isNew) {
-          await supabase.from('other_services_list').insert([dbObj]);
-        } else {
-          await supabase.from('other_services_list').update(dbObj).eq('id', preparedData.id);
-        }
-        await loadData();
-      } catch (err) {
-        console.error("Failed to save other service:", err);
-      }
-    }
-    setIsEditServiceOpen(false);
-  };
-
-  const handleDeleteService = async (id: string) => {
-    if (!window.confirm("Are you sure you want to delete this service?")) return;
-    const updated = servicesList.filter(s => s.id !== id);
-    setServicesList(updated);
-    localStorage.setItem('care_portal_other_services', JSON.stringify(updated));
-
-    if (isUsingDb) {
-      try {
-        const supabase = getSupabase() as any;
-        await supabase.from('other_services_list').delete().eq('id', id);
-        await loadData();
-      } catch (err) {
-        console.error("Failed to delete other service:", err);
-      }
     }
   };
 
@@ -2363,13 +2382,10 @@ function StaffDetailsModal({ onClose, initialTab = 'staff' }: { onClose: () => v
         <div style={{ padding: '16px 28px', borderBottom: '1px solid #f1f5f9', background: '#f8fafc', display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
           {[
             { id: 'staff', label: 'Active Staff', icon: <Users size={16} /> },
+            { id: 'attendance', label: 'Staff Attendance', icon: <Clock size={16} /> },
+            { id: 'collectives', label: 'Community Collectives (CCs)', icon: <Compass size={16} /> },
+            { id: 'sea_members', label: 'SEA Members', icon: <User2 size={16} /> },
             { id: 'events', label: 'Events & Achievements', icon: <Award size={16} /> },
-            { id: 'documents', label: 'List of Documents', icon: <FileText size={16} /> },
-            { id: 'schemes', label: 'List of Schemes', icon: <Activity size={16} /> },
-            { id: 'collectives', label: 'Community Collectives', icon: <Compass size={16} /> },
-            { id: 'services', label: 'Other Services', icon: <FileCheck2 size={16} /> },
-            { id: 'attendance', label: 'Attendance Log', icon: <Clock size={16} /> },
-            { id: 'sea_members', label: 'SEA Member', icon: <User2 size={16} /> }
           ].map(tab => (
             <button
               key={tab.id}
@@ -2472,12 +2488,273 @@ function StaffDetailsModal({ onClose, initialTab = 'staff' }: { onClose: () => v
               )}
 
               {/* ─── EVENTS & ACHIEVEMENTS TAB ─── */}
-              {activeTab === 'events' && (
+              {activeTab === 'events' && (() => {
+                const parsedReports = eventReportsList.map(r => parseEventReportRow(r, eventsList));
+                const villageOptions = Array.from(new Set(parsedReports.map(r => r.villageName).filter(v => v && v !== '—'))).sort();
+                const groupOptions = Array.from(new Set([
+                  ...collectivesList.map(c => c.name),
+                  'VAZHAM Network',
+                  'Project Area Level',
+                  ...parsedReports.map(r => r.groupName).filter(g => g && g !== '—')
+                ])).sort();
+                const eventTypeOptions = Array.from(new Set([
+                  ...eventsList.map(e => e.activity),
+                  ...parsedReports.map(r => r.eventType).filter(t => t && t !== '—')
+                ])).sort();
+                const staffOptions = Array.from(new Set([
+                  ...staffList.map(s => s.name),
+                  ...parsedReports.map(r => r.staffName).filter(s => s && s !== '—')
+                ])).sort();
+
+                const filteredEventReports = parsedReports.filter(r => {
+                  if (appliedEvFilters.fromDate) {
+                    if (!r.event_date) return false;
+                    const d = new Date(r.event_date);
+                    const from = new Date(appliedEvFilters.fromDate);
+                    from.setHours(0, 0, 0, 0);
+                    if (isNaN(d.getTime()) || d < from) return false;
+                  }
+                  if (appliedEvFilters.toDate) {
+                    if (!r.event_date) return false;
+                    const d = new Date(r.event_date);
+                    const to = new Date(appliedEvFilters.toDate);
+                    to.setHours(23, 59, 59, 999);
+                    if (isNaN(d.getTime()) || d > to) return false;
+                  }
+                  if (appliedEvFilters.month !== 'all') {
+                    if (!r.event_date) return false;
+                    const d = new Date(r.event_date);
+                    if (isNaN(d.getTime()) || String(d.getMonth() + 1) !== appliedEvFilters.month) return false;
+                  }
+                  if (appliedEvFilters.village !== 'all' && r.villageName.toLowerCase() !== appliedEvFilters.village.toLowerCase()) return false;
+                  if (appliedEvFilters.group !== 'all' && r.groupName.toLowerCase() !== appliedEvFilters.group.toLowerCase()) return false;
+                  if (appliedEvFilters.eventType !== 'all' && r.eventType.toLowerCase() !== appliedEvFilters.eventType.toLowerCase()) return false;
+                  if (appliedEvFilters.staff !== 'all' && r.staffName.toLowerCase() !== appliedEvFilters.staff.toLowerCase()) return false;
+                  return true;
+                });
+
+                const handleSearchEvents = async () => {
+                  setAppliedEvFilters({
+                    fromDate: evReportFromDate,
+                    toDate: evReportToDate,
+                    village: evReportVillage,
+                    group: evReportGroup,
+                    eventType: evReportType,
+                    staff: evReportStaff,
+                    month: evReportMonth
+                  });
+                  try {
+                    const supabase = getSupabase() as any;
+                    const { data: freshReports } = await supabase
+                      .from('event_reports')
+                      .select('*')
+                      .order('event_date', { ascending: false })
+                      .order('created_at', { ascending: false });
+                    if (freshReports) setEventReportsList(freshReports);
+                  } catch (err) {
+                    console.warn("Refresh event_reports skipped:", err);
+                  }
+                };
+
+                const handleResetEventFilters = () => {
+                  setEvReportFromDate('');
+                  setEvReportToDate('');
+                  setEvReportVillage('all');
+                  setEvReportGroup('all');
+                  setEvReportType('all');
+                  setEvReportStaff('all');
+                  setEvReportMonth('all');
+                  setAppliedEvFilters({
+                    fromDate: '',
+                    toDate: '',
+                    village: 'all',
+                    group: 'all',
+                    eventType: 'all',
+                    staff: 'all',
+                    month: 'all'
+                  });
+                };
+
+                const exportDetailedEventsXls = () => {
+                  const rows = filteredEventReports.map((r, idx) => ({
+                    'S.No': idx + 1,
+                    'Date': formatDateDashes(r.event_date),
+                    'Time': r.start_time || r.end_time ? `${formatTime12Hr(r.start_time)} to ${formatTime12Hr(r.end_time)}` : '—',
+                    'Village Name': r.villageName,
+                    'Group Name': r.groupName,
+                    'Staff Name': r.staffName,
+                    'Event Type': r.eventType,
+                    'Male': r.maleCount,
+                    'Female': r.femaleCount,
+                    'Total Participants': `M:${r.maleCount}, F:${r.femaleCount}, T:${r.totalCount}`,
+                  }));
+                  const ws = XLSX.utils.json_to_sheet(rows);
+                  const wb = XLSX.utils.book_new();
+                  XLSX.utils.book_append_sheet(wb, ws, 'Event Report');
+                  XLSX.writeFile(wb, 'Events_and_Achievements_Report.xlsx');
+                };
+
+                return (
                 <div>
-                  <div style={{ display: 'flex', gap: '8px', marginBottom: '20px', borderBottom: '1px solid #e2e8f0', paddingBottom: '16px' }}>
-                    <button onClick={() => setEventSubTab('summary')} style={{ padding: '8px 16px', background: eventSubTab === 'summary' ? '#e2e8f0' : 'transparent', border: '1px solid', borderColor: eventSubTab === 'summary' ? '#cbd5e1' : 'transparent', borderRadius: '8px', color: eventSubTab === 'summary' ? '#1B3A5C' : '#64748b', fontWeight: eventSubTab === 'summary' ? 800 : 600, cursor: 'pointer' }}>Event Summary</button>
-                    <button onClick={() => setEventSubTab('staff_wise')} style={{ padding: '8px 16px', background: eventSubTab === 'staff_wise' ? '#e2e8f0' : 'transparent', border: '1px solid', borderColor: eventSubTab === 'staff_wise' ? '#cbd5e1' : 'transparent', borderRadius: '8px', color: eventSubTab === 'staff_wise' ? '#1B3A5C' : '#64748b', fontWeight: eventSubTab === 'staff_wise' ? 800 : 600, cursor: 'pointer' }}>Staff-wise Event</button>
+                  <div style={{ display: 'flex', gap: '8px', marginBottom: '20px', borderBottom: '1px solid #e2e8f0', paddingBottom: '16px', flexWrap: 'wrap' }}>
+                    <button onClick={() => setEventSubTab('detailed_report')} style={{ padding: '8px 16px', background: eventSubTab === 'detailed_report' ? '#1B3A5C' : '#f1f5f9', border: 'none', borderRadius: '8px', color: eventSubTab === 'detailed_report' ? 'white' : '#475569', fontWeight: 700, cursor: 'pointer' }}>Detailed Event Report</button>
+                    <button onClick={() => setEventSubTab('summary')} style={{ padding: '8px 16px', background: eventSubTab === 'summary' ? '#1B3A5C' : '#f1f5f9', border: 'none', borderRadius: '8px', color: eventSubTab === 'summary' ? 'white' : '#475569', fontWeight: 700, cursor: 'pointer' }}>Target Summary</button>
+                    <button onClick={() => setEventSubTab('staff_wise')} style={{ padding: '8px 16px', background: eventSubTab === 'staff_wise' ? '#1B3A5C' : '#f1f5f9', border: 'none', borderRadius: '8px', color: eventSubTab === 'staff_wise' ? 'white' : '#475569', fontWeight: 700, cursor: 'pointer' }}>Staff-wise Summary</button>
                   </div>
+
+                  {eventSubTab === 'detailed_report' && (
+                  <div>
+                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '16px', flexWrap: 'wrap', gap: '12px' }}>
+                      <div>
+                        <h3 style={{ fontSize: '1.1rem', fontWeight: 800, color: '#1B3A5C', margin: 0 }}>Events & Achievements Detailed Report</h3>
+                        <p style={{ fontSize: '0.78rem', color: '#64748b', marginTop: '2px', margin: 0 }}>Serial-number-wise event & achievement log with filters and image gallery</p>
+                      </div>
+                      <button
+                        onClick={exportDetailedEventsXls}
+                        style={{ padding: '8px 16px', background: '#38bdf8', color: 'white', border: 'none', borderRadius: '6px', fontWeight: 700, fontSize: '0.82rem', cursor: 'pointer', display: 'flex', alignItems: 'center', gap: '6px' }}
+                      >
+                        <Download size={14} /> EXPORT AS XLS
+                      </button>
+                    </div>
+
+                    {/* Filter Grid matching Sample Event Report */}
+                    <div style={{ background: '#f8fafc', border: '1px solid #e2e8f0', borderRadius: '12px', padding: '16px', marginBottom: '20px' }}>
+                      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(180px, 1fr))', gap: '12px', alignItems: 'end' }}>
+                        <div>
+                          <label style={{ display: 'block', fontSize: '0.78rem', fontWeight: 700, color: '#334155', marginBottom: '4px' }}>From Date:</label>
+                          <input type="date" value={evReportFromDate} onChange={e => setEvReportFromDate(e.target.value)} style={{ width: '100%', padding: '8px 10px', borderRadius: '6px', border: '1px solid #cbd5e1', background: 'white', fontSize: '0.85rem' }} />
+                        </div>
+                        <div>
+                          <label style={{ display: 'block', fontSize: '0.78rem', fontWeight: 700, color: '#334155', marginBottom: '4px' }}>To Date:</label>
+                          <input type="date" value={evReportToDate} onChange={e => setEvReportToDate(e.target.value)} style={{ width: '100%', padding: '8px 10px', borderRadius: '6px', border: '1px solid #cbd5e1', background: 'white', fontSize: '0.85rem' }} />
+                        </div>
+                        <div>
+                          <label style={{ display: 'block', fontSize: '0.78rem', fontWeight: 700, color: '#334155', marginBottom: '4px' }}>Filter By Village</label>
+                          <select value={evReportVillage} onChange={e => setEvReportVillage(e.target.value)} style={{ width: '100%', padding: '8px 10px', borderRadius: '6px', border: '1px solid #cbd5e1', background: 'white', fontSize: '0.85rem' }}>
+                            <option value="all">Village (All)</option>
+                            {villageOptions.map(v => <option key={v} value={v}>{v}</option>)}
+                          </select>
+                        </div>
+                        <div>
+                          <label style={{ display: 'block', fontSize: '0.78rem', fontWeight: 700, color: '#334155', marginBottom: '4px' }}>Filter By Group</label>
+                          <select value={evReportGroup} onChange={e => setEvReportGroup(e.target.value)} style={{ width: '100%', padding: '8px 10px', borderRadius: '6px', border: '1px solid #cbd5e1', background: 'white', fontSize: '0.85rem' }}>
+                            <option value="all">Group (All)</option>
+                            {groupOptions.map(g => <option key={g} value={g}>{g}</option>)}
+                          </select>
+                        </div>
+                        <div>
+                          <label style={{ display: 'block', fontSize: '0.78rem', fontWeight: 700, color: '#334155', marginBottom: '4px' }}>Filter By Event Type</label>
+                          <select value={evReportType} onChange={e => setEvReportType(e.target.value)} style={{ width: '100%', padding: '8px 10px', borderRadius: '6px', border: '1px solid #cbd5e1', background: 'white', fontSize: '0.85rem' }}>
+                            <option value="all">Type (All)</option>
+                            {eventTypeOptions.map(t => <option key={t} value={t}>{t}</option>)}
+                          </select>
+                        </div>
+                        <div>
+                          <label style={{ display: 'block', fontSize: '0.78rem', fontWeight: 700, color: '#334155', marginBottom: '4px' }}>Filter By Staff</label>
+                          <select value={evReportStaff} onChange={e => setEvReportStaff(e.target.value)} style={{ width: '100%', padding: '8px 10px', borderRadius: '6px', border: '1px solid #cbd5e1', background: 'white', fontSize: '0.85rem' }}>
+                            <option value="all">Staff (All)</option>
+                            {staffOptions.map(s => <option key={s} value={s}>{s}</option>)}
+                          </select>
+                        </div>
+                        <div>
+                          <label style={{ display: 'block', fontSize: '0.78rem', fontWeight: 700, color: '#334155', marginBottom: '4px' }}>Filter By Month</label>
+                          <select value={evReportMonth} onChange={e => setEvReportMonth(e.target.value)} style={{ width: '100%', padding: '8px 10px', borderRadius: '6px', border: '1px solid #cbd5e1', background: 'white', fontSize: '0.85rem' }}>
+                            <option value="all">All Months</option>
+                            {Array.from({ length: 12 }).map((_, i) => (
+                              <option key={i + 1} value={String(i + 1)}>{new Date(2000, i).toLocaleString('en', { month: 'long' })}</option>
+                            ))}
+                          </select>
+                        </div>
+                        <div style={{ display: 'flex', gap: '8px', alignItems: 'center' }}>
+                          <button
+                            type="button"
+                            onClick={handleSearchEvents}
+                            style={{ padding: '9px 20px', background: '#f59e0b', color: '#0f172a', border: 'none', borderRadius: '6px', fontWeight: 800, fontSize: '0.85rem', cursor: 'pointer', boxShadow: '0 2px 6px rgba(245,158,11,0.3)' }}
+                          >
+                            SEARCH
+                          </button>
+                          <button
+                            type="button"
+                            onClick={handleResetEventFilters}
+                            style={{ padding: '9px 14px', background: 'white', color: '#475569', border: '1px solid #cbd5e1', borderRadius: '6px', fontWeight: 600, fontSize: '0.82rem', cursor: 'pointer' }}
+                          >
+                            Reset
+                          </button>
+                        </div>
+                      </div>
+                    </div>
+
+                    {/* Detailed Event Report Table */}
+                    <div style={{ overflowX: 'auto', border: '1px solid #e2e8f0', borderRadius: '12px', background: 'white' }}>
+                      <table style={{ width: '100%', borderCollapse: 'collapse', textAlign: 'left', fontSize: '0.84rem' }}>
+                        <thead>
+                          <tr style={{ background: '#e5e7eb', borderBottom: '1px solid #cbd5e1' }}>
+                            <th style={{ padding: '12px 14px', color: '#1e293b', fontWeight: 800 }}>S.No</th>
+                            <th style={{ padding: '12px 14px', color: '#1e293b', fontWeight: 800 }}>Date &amp; Time</th>
+                            <th style={{ padding: '12px 14px', color: '#1e293b', fontWeight: 800 }}>Village Name</th>
+                            <th style={{ padding: '12px 14px', color: '#1e293b', fontWeight: 800 }}>Group Name</th>
+                            <th style={{ padding: '12px 14px', color: '#1e293b', fontWeight: 800 }}>Staff Name</th>
+                            <th style={{ padding: '12px 14px', color: '#1e293b', fontWeight: 800 }}>Event Type</th>
+                            <th style={{ padding: '12px 14px', color: '#1e293b', fontWeight: 800 }}>Total Participants</th>
+                            <th style={{ padding: '12px 14px', color: '#1e293b', fontWeight: 800, textAlign: 'center' }}>Manage</th>
+                          </tr>
+                        </thead>
+                        <tbody>
+                          {filteredEventReports.length === 0 ? (
+                            <tr>
+                              <td colSpan={8} style={{ padding: '28px', textAlign: 'center', color: '#64748b', fontWeight: 600 }}>
+                                No event reports found matching the selected filters.
+                              </td>
+                            </tr>
+                          ) : filteredEventReports.map((r, idx) => (
+                            <tr key={r.id || idx} style={{ borderBottom: '1px solid #f1f5f9' }} onMouseOver={el => (el.currentTarget.style.background = '#f8fafc')} onMouseOut={el => (el.currentTarget.style.background = 'none')}>
+                              <td style={{ padding: '12px 14px', fontWeight: 700, color: '#1B3A5C', verticalAlign: 'top' }}>{idx + 1}</td>
+                              <td style={{ padding: '12px 14px', color: '#334155', whiteSpace: 'nowrap', verticalAlign: 'top' }}>
+                                <div style={{ fontWeight: 600 }}>{formatDateDashes(r.event_date)}</div>
+                                <div style={{ fontSize: '0.78rem', color: '#64748b', marginTop: '2px' }}>
+                                  {r.start_time || r.end_time ? `${formatTime12Hr(r.start_time)} to ${formatTime12Hr(r.end_time)}` : '—'}
+                                </div>
+                              </td>
+                              <td style={{ padding: '12px 14px', color: '#334155', verticalAlign: 'top' }}>{r.villageName}</td>
+                              <td style={{ padding: '12px 14px', color: '#334155', verticalAlign: 'top' }}>{r.groupName}</td>
+                              <td style={{ padding: '12px 14px', color: '#334155', verticalAlign: 'top' }}>{r.staffName}</td>
+                              <td style={{ padding: '12px 14px', color: '#334155', maxWidth: '240px', verticalAlign: 'top' }}>{r.eventType}</td>
+                              <td style={{ padding: '12px 14px', fontWeight: 700, color: '#1B3A5C', whiteSpace: 'nowrap', verticalAlign: 'top' }}>
+                                M:{r.maleCount}, F:{r.femaleCount}, T:{r.totalCount}
+                              </td>
+                              <td style={{ padding: '12px 14px', textAlign: 'center', verticalAlign: 'top' }}>
+                                <div style={{ display: 'flex', justifyContent: 'center', gap: '6px' }}>
+                                  <button
+                                    onClick={() => { setEditingEventReport({ ...r }); setIsEditEventReportOpen(true); }}
+                                    style={{ background: '#16a34a', color: 'white', border: 'none', borderRadius: '4px', width: '28px', height: '28px', display: 'inline-flex', alignItems: 'center', justifyContent: 'center', cursor: 'pointer' }}
+                                    title="Edit Event Report"
+                                  >
+                                    <Edit size={14} />
+                                  </button>
+                                  <button
+                                    onClick={() => setViewingEventReport(r)}
+                                    style={{ background: '#f59e0b', color: 'white', border: 'none', borderRadius: '4px', width: '28px', height: '28px', display: 'inline-flex', alignItems: 'center', justifyContent: 'center', cursor: 'pointer' }}
+                                    title="View Details & Images"
+                                  >
+                                    <Eye size={14} />
+                                  </button>
+                                  <button
+                                    onClick={(ev) => handleDeleteEventReport(r, ev)}
+                                    style={{ background: '#dc2626', color: 'white', border: 'none', borderRadius: '4px', width: '28px', height: '28px', display: 'inline-flex', alignItems: 'center', justifyContent: 'center', cursor: 'pointer' }}
+                                    title="Delete Event Report"
+                                  >
+                                    <X size={14} />
+                                  </button>
+                                </div>
+                              </td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
+                  </div>
+                  )}
+
                   {eventSubTab === 'summary' && (
                   <div>
                   <div style={{ display: 'flex', gap: '16px', marginBottom: '20px', alignItems: 'center', background: '#f8fafc', padding: '12px 16px', borderRadius: '8px' }}>
@@ -2649,7 +2926,7 @@ function StaffDetailsModal({ onClose, initialTab = 'staff' }: { onClose: () => v
                                           <span style={{ fontWeight: 700, color: pct >= 80 ? '#16a34a' : pct >= 50 ? '#d97706' : '#dc2626', fontSize: '0.78rem' }}>{pct}%</span>
                                         </div>
                                       </td>
-                                      <td style={{ padding: '10px 16px', textAlign: 'center', color: '#64748b', fontSize: '0.78rem' }}>{ev.event_date ? new Date(ev.event_date).toLocaleDateString('en-GB') : '—'}</td>
+                                      <td style={{ padding: '10px 16px', textAlign: 'center', color: '#64748b', fontSize: '0.78rem' }}>{ev.event_date ? formatDateDashes(ev.event_date) : '—'}</td>
                                       <td style={{ padding: '10px 16px', textAlign: 'center', color: '#64748b', fontSize: '0.78rem' }}>{ev.place || '—'}</td>
                                       <td style={{ padding: '10px 16px', textAlign: 'center' }}>
                                         <div style={{ display: 'flex', justifyContent: 'center', gap: '8px' }}>
@@ -2677,245 +2954,204 @@ function StaffDetailsModal({ onClose, initialTab = 'staff' }: { onClose: () => v
                   )}
 
                 </div>
-              )}
+                );
+              })()}
 
-              {/* ─── LIST OF DOCUMENTS TAB ─── */}
-              {activeTab === 'documents' && (
+              {/* ─── COMMUNITY COLLECTIVES TAB (CC Meeting Model) ─── */}
+              {activeTab === 'collectives' && (() => {
+                const groupDropdownOptions = Array.from(new Set([
+                  ...collectivesList.map(c => c.name),
+                  ...ccMeetingsLog.map(l => l.collective_name).filter(Boolean)
+                ])).sort();
+
+                const handleLoadCcReport = async () => {
+                  setAppliedCcFilters({
+                    group: ccGroupFilter,
+                    fromDate: ccFromDate,
+                    toDate: ccToDate
+                  });
+                  try {
+                    const supabase = getSupabase() as any;
+                    const { data: freshLogs } = await supabase
+                      .from('cc_meetings_log')
+                      .select('*')
+                      .order('meeting_date', { ascending: false })
+                      .order('created_at', { ascending: false });
+                    if (freshLogs) setCcMeetingsLog(freshLogs);
+                  } catch (err) {
+                    console.warn("Refresh cc_meetings_log skipped:", err);
+                  }
+                };
+
+                return (
                 <div>
-                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '20px' }}>
-                    <div>
-                      <h3 style={{ fontSize: '1.1rem', fontWeight: 800, color: '#1B3A5C', margin: 0 }}>List of Documents</h3>
-                      <p style={{ fontSize: '0.78rem', color: '#64748b', marginTop: '2px', margin: 0 }}>Manage the types of documents tracked in surveys</p>
+                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '16px', borderBottom: '1px solid #e2e8f0', paddingBottom: '14px', flexWrap: 'wrap', gap: '10px' }}>
+                    <div style={{ display: 'flex', gap: '8px' }}>
+                      <button onClick={() => setCcSubTab('meetings')} style={{ padding: '8px 16px', background: ccSubTab === 'meetings' ? '#1B3A5C' : '#f1f5f9', border: 'none', borderRadius: '8px', color: ccSubTab === 'meetings' ? 'white' : '#475569', fontWeight: 700, cursor: 'pointer' }}>CC Meeting Report</button>
+                      <button onClick={() => setCcSubTab('groups')} style={{ padding: '8px 16px', background: ccSubTab === 'groups' ? '#1B3A5C' : '#f1f5f9', border: 'none', borderRadius: '8px', color: ccSubTab === 'groups' ? 'white' : '#475569', fontWeight: 700, cursor: 'pointer' }}>Manage CC Groups ({collectivesList.length})</button>
                     </div>
-                    <button
-                      onClick={() => { setEditingDoc(null); setIsEditDocOpen(true); }}
-                      style={{
-                        background: 'linear-gradient(135deg,#1B3A5C,#2A9D8F)', color: 'white', border: 'none',
-                        borderRadius: '8px', padding: '8px 16px', fontSize: '0.82rem', fontWeight: 700,
-                        cursor: 'pointer', display: 'flex', alignItems: 'center', gap: '6px',
-                        boxShadow: '0 4px 12px rgba(42,157,143,0.15)'
-                      }}
-                    >
-                      <PlusCircle size={16} />
-                      Add Document
-                    </button>
-                  </div>
-                  
-                  <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(280px, 1fr))', gap: '16px' }}>
-                    {documentsList.map((d) => (
-                      <div key={d.id} style={{ background: 'white', borderRadius: '12px', border: '1px solid #e2e8f0', padding: '16px', display: 'flex', flexDirection: 'column', justifyContent: 'space-between' }}>
-                        <div>
-                          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '8px' }}>
-                            <span style={{ fontSize: '0.7rem', background: '#cbd5e1', color: '#334155', padding: '2px 6px', borderRadius: '4px', fontWeight: 700 }}>#{d.sno}</span>
-                            <span style={{ fontSize: '0.72rem', color: '#94a3b8' }}>ID: {d.id}</span>
-                          </div>
-                          <h4 style={{ fontSize: '0.9rem', fontWeight: 800, color: '#1B3A5C', margin: '0 0 6px' }}>{d.name}</h4>
-                          <p style={{ fontSize: '0.78rem', color: '#64748b', margin: 0 }}>{d.description || 'No description provided.'}</p>
-                        </div>
-                        <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '8px', borderTop: '1px solid #f1f5f9', marginTop: '12px', paddingTop: '10px' }}>
-                          <button onClick={() => { setEditingDoc(d); setIsEditDocOpen(true); }} style={{ background: 'none', border: 'none', color: '#2A9D8F', fontSize: '0.74rem', fontWeight: 700, cursor: 'pointer', display: 'flex', alignItems: 'center', gap: '2px' }}>
-                            <Edit size={12} /> Edit
-                          </button>
-                          <button onClick={() => handleDeleteDoc(d.id)} style={{ background: 'none', border: 'none', color: '#ef4444', fontSize: '0.74rem', fontWeight: 700, cursor: 'pointer', display: 'flex', alignItems: 'center', gap: '2px' }}>
-                            <Trash2 size={12} /> Delete
-                          </button>
-                        </div>
-                      </div>
-                    ))}
-                  </div>
-                </div>
-              )}
-
-              {/* ─── LIST OF SCHEMES TAB ─── */}
-              {activeTab === 'schemes' && (
-                <div>
-                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '20px' }}>
-                    <div>
-                      <h3 style={{ fontSize: '1.1rem', fontWeight: 800, color: '#1B3A5C', margin: 0 }}>List of Schemes</h3>
-                      <p style={{ fontSize: '0.78rem', color: '#64748b', marginTop: '2px', margin: 0 }}>Manage the social welfare schemes available for alignment</p>
-                    </div>
-                    <button
-                      onClick={() => { setEditingScheme(null); setIsEditSchemeOpen(true); }}
-                      style={{
-                        background: 'linear-gradient(135deg,#1B3A5C,#2A9D8F)', color: 'white', border: 'none',
-                        borderRadius: '8px', padding: '8px 16px', fontSize: '0.82rem', fontWeight: 700,
-                        cursor: 'pointer', display: 'flex', alignItems: 'center', gap: '6px',
-                        boxShadow: '0 4px 12px rgba(42,157,143,0.15)'
-                      }}
-                    >
-                      <PlusCircle size={16} />
-                      Add Scheme
-                    </button>
-                  </div>
-                  
-                  <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(280px, 1fr))', gap: '16px' }}>
-                    {schemesList.map((s) => (
-                      <div key={s.id} style={{ background: 'white', borderRadius: '12px', border: '1px solid #e2e8f0', padding: '16px', display: 'flex', flexDirection: 'column', justifyContent: 'space-between' }}>
-                        <div>
-                          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '8px' }}>
-                            <span style={{ fontSize: '0.7rem', background: '#cbd5e1', color: '#334155', padding: '2px 6px', borderRadius: '4px', fontWeight: 700 }}>#{s.sno}</span>
-                            <span style={{ fontSize: '0.72rem', color: '#94a3b8' }}>ID: {s.id}</span>
-                          </div>
-                          <h4 style={{ fontSize: '0.9rem', fontWeight: 800, color: '#1B3A5C', margin: '0 0 6px' }}>{s.name}</h4>
-                          <p style={{ fontSize: '0.78rem', color: '#64748b', margin: 0 }}>{s.description || 'No description provided.'}</p>
-                        </div>
-                        <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '8px', borderTop: '1px solid #f1f5f9', marginTop: '12px', paddingTop: '10px' }}>
-                          <button onClick={() => { setEditingScheme(s); setIsEditSchemeOpen(true); }} style={{ background: 'none', border: 'none', color: '#2A9D8F', fontSize: '0.74rem', fontWeight: 700, cursor: 'pointer', display: 'flex', alignItems: 'center', gap: '2px' }}>
-                            <Edit size={12} /> Edit
-                          </button>
-                          <button onClick={() => handleDeleteScheme(s.id)} style={{ background: 'none', border: 'none', color: '#ef4444', fontSize: '0.74rem', fontWeight: 700, cursor: 'pointer', display: 'flex', alignItems: 'center', gap: '2px' }}>
-                            <Trash2 size={12} /> Delete
-                          </button>
-                        </div>
-                      </div>
-                    ))}
-                  </div>
-                </div>
-              )}
-
-              {/* ─── COMMUNITY COLLECTIVES TAB ─── */}
-              {activeTab === 'collectives' && (
-                <div>
-                  <div style={{ display: 'flex', gap: '8px', marginBottom: '20px', borderBottom: '1px solid #e2e8f0', paddingBottom: '16px' }}>
-                    <button onClick={() => setCcSubTab('month')} style={{ padding: '8px 16px', background: ccSubTab === 'month' ? '#e2e8f0' : 'transparent', border: '1px solid', borderColor: ccSubTab === 'month' ? '#cbd5e1' : 'transparent', borderRadius: '8px', color: ccSubTab === 'month' ? '#1B3A5C' : '#64748b', fontWeight: ccSubTab === 'month' ? 800 : 600, cursor: 'pointer' }}>Month-wise</button>
-                    <button onClick={() => setCcSubTab('year')} style={{ padding: '8px 16px', background: ccSubTab === 'year' ? '#e2e8f0' : 'transparent', border: '1px solid', borderColor: ccSubTab === 'year' ? '#cbd5e1' : 'transparent', borderRadius: '8px', color: ccSubTab === 'year' ? '#1B3A5C' : '#64748b', fontWeight: ccSubTab === 'year' ? 800 : 600, cursor: 'pointer' }}>Year-wise</button>
-                    <button onClick={() => setCcSubTab('staff')} style={{ padding: '8px 16px', background: ccSubTab === 'staff' ? '#e2e8f0' : 'transparent', border: '1px solid', borderColor: ccSubTab === 'staff' ? '#cbd5e1' : 'transparent', borderRadius: '8px', color: ccSubTab === 'staff' ? '#1B3A5C' : '#64748b', fontWeight: ccSubTab === 'staff' ? 800 : 600, cursor: 'pointer' }}>Staff-wise</button>
-                  </div>
-                  <div style={{ display: 'flex', gap: '16px', marginBottom: '20px', alignItems: 'center' }}>
-                    {ccSubTab === 'month' && (
-                      <select value={ccMonthFilter} onChange={e => setCcMonthFilter(e.target.value)} style={{ padding: '8px 12px', borderRadius: '6px', border: '1px solid #cbd5e1' }}>
-                        <option value="">All Months</option>
-                        {Array.from({length:12}).map((_, i) => <option key={i} value={i+1}>{new Date(2000, i).toLocaleString('en', {month:'long'})}</option>)}
-                      </select>
+                    {ccSubTab === 'meetings' && (
+                      <button onClick={() => handleExportXLS('CC_Meeting_Logs')} style={{ padding: '8px 16px', background: '#38bdf8', color: 'white', border: 'none', borderRadius: '6px', fontWeight: 700, fontSize: '0.82rem', cursor: 'pointer', display: 'flex', alignItems: 'center', gap: '6px' }}>
+                        <Download size={14} /> EXPORT AS XLS
+                      </button>
                     )}
-                    {(ccSubTab === 'month' || ccSubTab === 'year') && (
-                      <select value={ccYearFilter} onChange={e => setCcYearFilter(e.target.value)} style={{ padding: '8px 12px', borderRadius: '6px', border: '1px solid #cbd5e1' }}>
-                        <option value="2026">2026</option>
-                        <option value="2027">2027</option>
-                      </select>
-                    )}
-                    {ccSubTab === 'staff' && (
-                      <select value={ccStaffFilter} onChange={e => setCcStaffFilter(e.target.value)} style={{ padding: '8px 12px', borderRadius: '6px', border: '1px solid #cbd5e1' }}>
-                        <option value="all">All Staff</option>
-                        {staffList.map(s => <option key={s.id} value={s.id}>{s.name}</option>)}
-                      </select>
+                    {ccSubTab === 'groups' && (
+                      <button
+                        onClick={() => { setEditingCollective(null); setIsEditCollectiveOpen(true); }}
+                        style={{ background: 'linear-gradient(135deg,#1B3A5C,#2A9D8F)', color: 'white', border: 'none', borderRadius: '8px', padding: '8px 16px', fontSize: '0.82rem', fontWeight: 700, cursor: 'pointer', display: 'flex', alignItems: 'center', gap: '6px' }}
+                      >
+                        <PlusCircle size={16} /> Add CC Group
+                      </button>
                     )}
                   </div>
-                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '20px' }}>
-                    <div>
-                      <h3 style={{ fontSize: '1.1rem', fontWeight: 800, color: '#1B3A5C', margin: 0 }}>Community Collectives (CC)</h3>
-                      <p style={{ fontSize: '0.78rem', color: '#64748b', marginTop: '2px', margin: 0 }}>Manage the detailed logs of all CC meetings</p>
-                    </div>
-                    <button onClick={() => handleExportXLS('CC_Meeting_Logs')} style={{ padding: '8px 16px', background: '#38bdf8', color: 'white', border: 'none', borderRadius: '4px', fontWeight: 600, fontSize: '0.85rem', cursor: 'pointer', boxShadow: '0 2px 4px rgba(56,189,248,0.2)' }}>EXPORT AS XLS</button>
-                  </div>
-                  
-                  <div style={{ background: 'white', borderRadius: '16px', border: '1px solid #e2e8f0', boxShadow: '0 4px 12px rgba(0,0,0,0.02)', overflow: 'hidden' }}>
-                    <div style={{ overflowX: 'auto', padding: '20px' }}>
-                      <table id="cc-meetings-table" style={{ width: '100%', borderCollapse: 'collapse', textAlign: 'left', fontSize: '0.85rem' }}>
-                        <thead>
-                          <tr style={{ borderBottom: '2px solid #cbd5e1' }}>
-                            <th style={{ padding: '12px 16px', color: '#475569', fontWeight: 800 }}>S.No</th>
-                            <th style={{ padding: '12px 16px', color: '#475569', fontWeight: 800 }}>CC Meeting Date</th>
-                            <th style={{ padding: '12px 16px', color: '#475569', fontWeight: 800 }}>Start Date/Time</th>
-                            <th style={{ padding: '12px 16px', color: '#475569', fontWeight: 800 }}>End Date/Time</th>
-                            <th style={{ padding: '12px 16px', color: '#475569', fontWeight: 800 }}>Village</th>
-                            <th style={{ padding: '12px 16px', color: '#475569', fontWeight: 800 }}>Staff Name</th>
-                            <th style={{ padding: '12px 16px', color: '#475569', fontWeight: 800, textAlign: 'center' }}>Total Participants</th>
-                            <th style={{ padding: '12px 16px', color: '#475569', fontWeight: 800, textAlign: 'center' }}>Images</th>
-                            <th style={{ padding: '12px 16px', color: '#475569', fontWeight: 800, textAlign: 'center' }}>Actions</th>
-                          </tr>
-                        </thead>
-                        <tbody>
-                          {filteredCcMeetings.length === 0 ? (
-                            <tr><td colSpan={9} style={{ padding: '24px', textAlign: 'center', color: '#64748b', fontWeight: 600 }}>No meetings logged yet.</td></tr>
-                          ) : filteredCcMeetings.map((log, i) => (
-                            <tr key={log.id || i} style={{ borderBottom: '1px solid #f1f5f9' }}>
-                              <td style={{ padding: '12px 16px', fontWeight: 700, color: '#1B3A5C' }}>{i + 1}</td>
-                              <td style={{ padding: '12px 16px', fontWeight: 700, color: '#1B3A5C' }}>{formatDateDDMMYYYY(log.meeting_date)}</td>
-                              <td style={{ padding: '12px 16px', color: '#475569' }}>{log.start_date ? formatDateDDMMYYYY(log.start_date) : '—'}</td>
-                              <td style={{ padding: '12px 16px', color: '#475569' }}>{log.end_date ? formatDateDDMMYYYY(log.end_date) : '—'}</td>
-                              <td style={{ padding: '12px 16px', color: '#475569' }}>{log.village || log.collective_name}</td>
-                              <td style={{ padding: '12px 16px', color: '#475569' }}>{log.staff_email}</td>
-                              <td style={{ padding: '12px 16px', textAlign: 'center', fontWeight: 700, color: '#2A9D8F' }}>{log.participants_added}</td>
-                              <td style={{ padding: '12px 16px', textAlign: 'center' }}>
-                                {log.images && log.images.length > 0 ? (
-                                  <div style={{ display: 'flex', gap: '6px', justifyContent: 'center', flexWrap: 'wrap' }}>
-                                    {log.images.map((img: string, idx: number) => (
-                                      <img
-                                        key={idx}
-                                        src={img}
-                                        alt="CC Attachment"
-                                        style={{ width: '36px', height: '36px', objectFit: 'cover', borderRadius: '4px', border: '1px solid #cbd5e1', cursor: 'pointer' }}
-                                        onClick={() => setPreviewImageUrl(img)}
-                                        title="Click to view image"
-                                      />
-                                    ))}
-                                  </div>
-                                ) : (
-                                  <span style={{ color: '#94a3b8' }}>—</span>
-                                )}
-                              </td>
-                              <td style={{ padding: '12px 16px', textAlign: 'center' }}>
-                                <div style={{ display: 'flex', justifyContent: 'center', gap: '8px' }}>
-                                  <button onClick={() => { setEditingCcLog(log); setIsEditCcLogModalOpen(true); }} style={{ background: 'none', border: 'none', color: '#2563eb', cursor: 'pointer', padding: '4px' }} title="Edit"><Edit size={16} /></button>
-                                  <button onClick={(e) => handleDeleteCcLog(log.id, e)} style={{ background: 'none', border: 'none', color: '#ef4444', cursor: 'pointer', padding: '4px' }} title="Delete"><Trash2 size={16} /></button>
-                                </div>
-                              </td>
-                            </tr>
+
+                  {ccSubTab === 'meetings' && (
+                  <>
+                    {/* Filter Bar matching CC Meeting Model */}
+                    <div style={{ background: '#f8fafc', border: '1px solid #e2e8f0', borderRadius: '12px', padding: '16px', marginBottom: '20px', display: 'flex', gap: '14px', alignItems: 'flex-end', flexWrap: 'wrap' }}>
+                      <div style={{ minWidth: '200px', flex: '1 1 200px' }}>
+                        <label style={{ display: 'block', fontSize: '0.78rem', fontWeight: 700, color: '#334155', marginBottom: '4px' }}>Group</label>
+                        <select
+                          value={ccGroupFilter}
+                          onChange={e => setCcGroupFilter(e.target.value)}
+                          style={{ width: '100%', padding: '9px 12px', borderRadius: '6px', border: '1px solid #cbd5e1', background: 'white', fontSize: '0.88rem' }}
+                        >
+                          <option value="all">All Groups</option>
+                          {groupDropdownOptions.map(g => (
+                            <option key={g} value={g}>{g}</option>
                           ))}
-                        </tbody>
-                      </table>
-                    </div>
-                  </div>
-                </div>
-              )}
-
-              {/* ─── OTHER SERVICES TAB ─── */}
-              {activeTab === 'services' && (
-                <div>
-                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '20px' }}>
-                    <div>
-                      <h3 style={{ fontSize: '1.1rem', fontWeight: 800, color: '#1B3A5C', margin: 0 }}>Other Entitlement Services</h3>
-                      <p style={{ fontSize: '0.78rem', color: '#64748b', marginTop: '2px', margin: 0 }}>Manage the secondary services offered to households</p>
-                    </div>
-                    <button
-                      onClick={() => { setEditingService(null); setIsEditServiceOpen(true); }}
-                      style={{
-                        background: 'linear-gradient(135deg,#1B3A5C,#2A9D8F)', color: 'white', border: 'none',
-                        borderRadius: '8px', padding: '8px 16px', fontSize: '0.82rem', fontWeight: 700,
-                        cursor: 'pointer', display: 'flex', alignItems: 'center', gap: '6px',
-                        boxShadow: '0 4px 12px rgba(42,157,143,0.15)'
-                      }}
-                    >
-                      <PlusCircle size={16} />
-                      Add Service
-                    </button>
-                  </div>
-                  
-                  <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(280px, 1fr))', gap: '16px' }}>
-                    {servicesList.map((s) => (
-                      <div key={s.id} style={{ background: 'white', borderRadius: '12px', border: '1px solid #e2e8f0', padding: '16px', display: 'flex', flexDirection: 'column', justifyContent: 'space-between' }}>
-                        <div>
-                          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '8px' }}>
-                            <span style={{ fontSize: '0.7rem', background: '#cbd5e1', color: '#334155', padding: '2px 6px', borderRadius: '4px', fontWeight: 700 }}>#{s.sno}</span>
-                            <span style={{ fontSize: '0.72rem', color: '#94a3b8' }}>ID: {s.id}</span>
-                          </div>
-                          <h4 style={{ fontSize: '0.9rem', fontWeight: 800, color: '#1B3A5C', margin: '0 0 6px' }}>{s.name}</h4>
-                          <p style={{ fontSize: '0.78rem', color: '#64748b', margin: 0 }}>{s.description || 'No description provided.'}</p>
-                        </div>
-                        <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '8px', borderTop: '1px solid #f1f5f9', marginTop: '12px', paddingTop: '10px' }}>
-                          <button onClick={() => { setEditingService(s); setIsEditServiceOpen(true); }} style={{ background: 'none', border: 'none', color: '#2A9D8F', fontSize: '0.74rem', fontWeight: 700, cursor: 'pointer', display: 'flex', alignItems: 'center', gap: '2px' }}>
-                            <Edit size={12} /> Edit
-                          </button>
-                          <button onClick={() => handleDeleteService(s.id)} style={{ background: 'none', border: 'none', color: '#ef4444', fontSize: '0.74rem', fontWeight: 700, cursor: 'pointer', display: 'flex', alignItems: 'center', gap: '2px' }}>
-                            <Trash2 size={12} /> Delete
-                          </button>
-                        </div>
+                        </select>
                       </div>
-                    ))}
-                  </div>
+                      <div style={{ minWidth: '160px', flex: '1 1 160px' }}>
+                        <label style={{ display: 'block', fontSize: '0.78rem', fontWeight: 700, color: '#334155', marginBottom: '4px' }}>From Date</label>
+                        <input type="date" value={ccFromDate} onChange={e => setCcFromDate(e.target.value)} style={{ width: '100%', padding: '8px 10px', borderRadius: '6px', border: '1px solid #cbd5e1', background: 'white', fontSize: '0.88rem' }} />
+                      </div>
+                      <div style={{ minWidth: '160px', flex: '1 1 160px' }}>
+                        <label style={{ display: 'block', fontSize: '0.78rem', fontWeight: 700, color: '#334155', marginBottom: '4px' }}>To Date</label>
+                        <input type="date" value={ccToDate} onChange={e => setCcToDate(e.target.value)} style={{ width: '100%', padding: '8px 10px', borderRadius: '6px', border: '1px solid #cbd5e1', background: 'white', fontSize: '0.88rem' }} />
+                      </div>
+                      <div style={{ display: 'flex', gap: '8px' }}>
+                        <button
+                          type="button"
+                          onClick={handleLoadCcReport}
+                          style={{ padding: '10px 20px', background: '#2563eb', color: 'white', border: 'none', borderRadius: '6px', fontWeight: 700, fontSize: '0.85rem', cursor: 'pointer', boxShadow: '0 2px 6px rgba(37,99,235,0.25)' }}
+                        >
+                          LOAD REPORT
+                        </button>
+                        {(ccGroupFilter !== 'all' || ccFromDate || ccToDate) && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setCcGroupFilter('all');
+                              setCcFromDate('');
+                              setCcToDate('');
+                              setAppliedCcFilters({ group: 'all', fromDate: '', toDate: '' });
+                            }}
+                            style={{ padding: '10px 14px', background: 'white', color: '#475569', border: '1px solid #cbd5e1', borderRadius: '6px', fontWeight: 600, fontSize: '0.82rem', cursor: 'pointer' }}
+                          >
+                            Reset
+                          </button>
+                        )}
+                      </div>
+                    </div>
+
+                    <div style={{ background: 'white', borderRadius: '12px', border: '1px solid #e2e8f0', boxShadow: '0 4px 12px rgba(0,0,0,0.02)', overflow: 'hidden' }}>
+                      <div style={{ overflowX: 'auto' }}>
+                        <table id="cc-meetings-table" style={{ width: '100%', borderCollapse: 'collapse', textAlign: 'center', fontSize: '0.85rem' }}>
+                          <thead>
+                            <tr style={{ background: '#f8fafc', borderBottom: '2px solid #e2e8f0' }}>
+                              <th style={{ padding: '12px 14px', color: '#1e293b', fontWeight: 800 }}>S.No</th>
+                              <th style={{ padding: '12px 14px', color: '#1e293b', fontWeight: 800, textAlign: 'left' }}>Group Name</th>
+                              <th style={{ padding: '12px 14px', color: '#1e293b', fontWeight: 800 }}>Date of Meeting</th>
+                              <th style={{ padding: '12px 14px', color: '#1e293b', fontWeight: 800 }}>Start Time</th>
+                              <th style={{ padding: '12px 14px', color: '#1e293b', fontWeight: 800 }}>End Time</th>
+                              <th style={{ padding: '12px 14px', color: '#1e293b', fontWeight: 800 }}>No of Participants</th>
+                              <th style={{ padding: '12px 14px', color: '#1e293b', fontWeight: 800 }}>Total Members</th>
+                              <th style={{ padding: '12px 14px', color: '#1e293b', fontWeight: 800 }}>Manage</th>
+                            </tr>
+                          </thead>
+                          <tbody>
+                            {filteredCcMeetings.length === 0 ? (
+                              <tr><td colSpan={8} style={{ padding: '28px', textAlign: 'center', color: '#64748b', fontWeight: 600 }}>No CC meetings logged yet.</td></tr>
+                            ) : filteredCcMeetings.map((log, i) => {
+                              const matchedCollective = collectivesList.find(
+                                c => c.id === log.collective_id || (c.name || '').toLowerCase() === (log.collective_name || '').toLowerCase()
+                              );
+                              const totalMembers = matchedCollective?.membership_count ?? log.total_members ?? '—';
+                              return (
+                              <tr key={log.id || i} style={{ borderBottom: '1px solid #f1f5f9' }} onMouseOver={el => (el.currentTarget.style.background = '#f8fafc')} onMouseOut={el => (el.currentTarget.style.background = 'none')}>
+                                <td style={{ padding: '12px 14px', fontWeight: 700, color: '#1B3A5C' }}>{i + 1}</td>
+                                <td style={{ padding: '12px 14px', fontWeight: 600, color: '#334155', textAlign: 'left' }}>{log.collective_name || log.village || '—'}</td>
+                                <td style={{ padding: '12px 14px', color: '#334155', whiteSpace: 'nowrap' }}>{formatDateDashes(log.meeting_date)}</td>
+                                <td style={{ padding: '12px 14px', color: '#475569', whiteSpace: 'nowrap' }}>{formatTime12Hr(log.start_date)}</td>
+                                <td style={{ padding: '12px 14px', color: '#475569', whiteSpace: 'nowrap' }}>{formatTime12Hr(log.end_date)}</td>
+                                <td style={{ padding: '12px 14px', fontWeight: 700, color: '#2A9D8F' }}>{log.participants_added ?? 0}</td>
+                                <td style={{ padding: '12px 14px', fontWeight: 700, color: '#1B3A5C' }}>{totalMembers}</td>
+                                <td style={{ padding: '12px 14px' }}>
+                                  <div style={{ display: 'flex', justifyContent: 'center', gap: '6px' }}>
+                                    <button
+                                      onClick={() => { setEditingCcLog({ ...log }); setIsEditCcLogModalOpen(true); }}
+                                      style={{ background: '#16a34a', color: 'white', border: 'none', borderRadius: '4px', width: '28px', height: '28px', display: 'inline-flex', alignItems: 'center', justifyContent: 'center', cursor: 'pointer' }}
+                                      title="Edit CC Meeting"
+                                    >
+                                      <Edit size={14} />
+                                    </button>
+                                    <button
+                                      onClick={() => setViewingCcLog({ ...log, totalMembers })}
+                                      style={{ background: '#f59e0b', color: 'white', border: 'none', borderRadius: '4px', width: '28px', height: '28px', display: 'inline-flex', alignItems: 'center', justifyContent: 'center', cursor: 'pointer' }}
+                                      title="View Details & Images"
+                                    >
+                                      <Eye size={14} />
+                                    </button>
+                                    <button
+                                      onClick={(e) => handleDeleteCcLog(log.id, e)}
+                                      style={{ background: '#dc2626', color: 'white', border: 'none', borderRadius: '4px', width: '28px', height: '28px', display: 'inline-flex', alignItems: 'center', justifyContent: 'center', cursor: 'pointer' }}
+                                      title="Delete CC Meeting"
+                                    >
+                                      <X size={14} />
+                                    </button>
+                                  </div>
+                                </td>
+                              </tr>
+                              );
+                            })}
+                          </tbody>
+                        </table>
+                      </div>
+                    </div>
+                  </>
+                  )}
+
+                  {ccSubTab === 'groups' && (
+                    <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(280px, 1fr))', gap: '16px' }}>
+                      {collectivesList.map(c => (
+                        <div key={c.id} style={{ background: 'white', borderRadius: '12px', border: '1px solid #e2e8f0', padding: '16px', display: 'flex', flexDirection: 'column', justifyContent: 'space-between' }}>
+                          <div>
+                            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '8px' }}>
+                              <span style={{ fontSize: '0.72rem', background: '#e2e8f0', color: '#334155', padding: '2px 8px', borderRadius: '4px', fontWeight: 700 }}>#{c.sno}</span>
+                            </div>
+                            <h4 style={{ fontSize: '0.95rem', fontWeight: 800, color: '#1B3A5C', margin: '0 0 10px' }}>{c.name}</h4>
+                            <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr 1fr', gap: '8px', fontSize: '0.78rem', color: '#475569' }}>
+                              <div><strong>Members:</strong> {c.membership_count || 0}</div>
+                              <div><strong>Meetings:</strong> {c.meetings_conducted || 0}</div>
+                              <div><strong>Participants:</strong> {c.participants_count || 0}</div>
+                            </div>
+                          </div>
+                          <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '8px', borderTop: '1px solid #f1f5f9', marginTop: '12px', paddingTop: '10px' }}>
+                            <button onClick={() => { setEditingCollective(c); setIsEditCollectiveOpen(true); }} style={{ background: 'none', border: 'none', color: '#2A9D8F', fontSize: '0.78rem', fontWeight: 700, cursor: 'pointer', display: 'flex', alignItems: 'center', gap: '4px' }}>
+                              <Edit size={13} /> Edit
+                            </button>
+                            <button onClick={() => handleDeleteCollective(c.id)} style={{ background: 'none', border: 'none', color: '#ef4444', fontSize: '0.78rem', fontWeight: 700, cursor: 'pointer', display: 'flex', alignItems: 'center', gap: '4px' }}>
+                              <Trash2 size={13} /> Delete
+                            </button>
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  )}
                 </div>
-              )}
+                );
+              })()}
 
               {/* ─── STAFF ATTENDANCE LOG TAB ─── */}
               {activeTab === 'attendance' && (
@@ -3497,35 +3733,11 @@ function StaffDetailsModal({ onClose, initialTab = 'staff' }: { onClose: () => v
         />
       )}
 
-      {isEditDocOpen && (
-        <EditDocumentListModal
-          document={editingDoc}
-          onClose={() => setIsEditDocOpen(false)}
-          onSave={handleSaveDoc}
-        />
-      )}
-
-      {isEditSchemeOpen && (
-        <EditSchemeListModal
-          scheme={editingScheme}
-          onClose={() => setIsEditSchemeOpen(false)}
-          onSave={handleSaveScheme}
-        />
-      )}
-
       {isEditCollectiveOpen && (
         <EditCollectiveModal
           collective={editingCollective}
           onClose={() => setIsEditCollectiveOpen(false)}
           onSave={handleSaveCollective}
-        />
-      )}
-
-      {isEditServiceOpen && (
-        <EditOtherServicesModal
-          service={editingService}
-          onClose={() => setIsEditServiceOpen(false)}
-          onSave={handleSaveService}
         />
       )}
 
@@ -3536,6 +3748,232 @@ function StaffDetailsModal({ onClose, initialTab = 'staff' }: { onClose: () => v
           onSave={handleSaveSeaMember}
         />
       )}
+
+      {/* Eye Icon View Modal: Event Report Details & Images */}
+      {viewingEventReport && (() => {
+        const allImgs = Array.from(new Set([
+          ...(viewingEventReport.images || []),
+          ...(viewingEventReport.parentEvent?.images || [])
+        ])).filter(Boolean);
+        return (
+          <div style={{ position: 'fixed', inset: 0, zIndex: 990, background: 'rgba(15,23,42,0.6)', backdropFilter: 'blur(4px)', display: 'flex', alignItems: 'center', justifyContent: 'center', padding: '20px' }} onClick={() => setViewingEventReport(null)}>
+            <div style={{ background: 'white', borderRadius: '20px', width: '100%', maxWidth: '620px', maxHeight: '88vh', display: 'flex', flexDirection: 'column', overflow: 'hidden', boxShadow: '0 25px 50px -12px rgba(0,0,0,0.3)' }} onClick={e => e.stopPropagation()}>
+              <div style={{ background: 'linear-gradient(135deg,#1B3A5C,#2A9D8F)', padding: '18px 24px', display: 'flex', justifyContent: 'space-between', alignItems: 'center', color: 'white' }}>
+                <h3 style={{ margin: 0, fontSize: '1.1rem', fontWeight: 800 }}>Event & Achievement Details</h3>
+                <button onClick={() => setViewingEventReport(null)} style={{ background: 'rgba(255,255,255,0.15)', border: 'none', borderRadius: '50%', width: '32px', height: '32px', display: 'flex', alignItems: 'center', justifyContent: 'center', cursor: 'pointer', color: 'white' }}><X size={16} /></button>
+              </div>
+              <div style={{ padding: '24px', overflowY: 'auto', display: 'flex', flexDirection: 'column', gap: '16px' }}>
+                <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '12px', background: '#f8fafc', padding: '16px', borderRadius: '12px', border: '1px solid #e2e8f0' }}>
+                  <div>
+                    <span style={{ fontSize: '0.72rem', fontWeight: 700, color: '#64748b', textTransform: 'uppercase' }}>Event Type</span>
+                    <p style={{ margin: '2px 0 0', fontWeight: 700, color: '#1B3A5C', fontSize: '0.9rem' }}>{viewingEventReport.eventType}</p>
+                  </div>
+                  <div>
+                    <span style={{ fontSize: '0.72rem', fontWeight: 700, color: '#64748b', textTransform: 'uppercase' }}>Date &amp; Time</span>
+                    <p style={{ margin: '2px 0 0', fontWeight: 600, color: '#1e293b', fontSize: '0.88rem' }}>
+                      {formatDateDashes(viewingEventReport.event_date)} ({formatTime12Hr(viewingEventReport.start_time)} to {formatTime12Hr(viewingEventReport.end_time)})
+                    </p>
+                  </div>
+                  <div>
+                    <span style={{ fontSize: '0.72rem', fontWeight: 700, color: '#64748b', textTransform: 'uppercase' }}>Village Name</span>
+                    <p style={{ margin: '2px 0 0', fontWeight: 600, color: '#1e293b', fontSize: '0.88rem' }}>{viewingEventReport.villageName}</p>
+                  </div>
+                  <div>
+                    <span style={{ fontSize: '0.72rem', fontWeight: 700, color: '#64748b', textTransform: 'uppercase' }}>Group Name</span>
+                    <p style={{ margin: '2px 0 0', fontWeight: 600, color: '#1e293b', fontSize: '0.88rem' }}>{viewingEventReport.groupName}</p>
+                  </div>
+                  <div>
+                    <span style={{ fontSize: '0.72rem', fontWeight: 700, color: '#64748b', textTransform: 'uppercase' }}>Staff Name</span>
+                    <p style={{ margin: '2px 0 0', fontWeight: 600, color: '#1e293b', fontSize: '0.88rem' }}>{viewingEventReport.staffName}</p>
+                  </div>
+                  <div>
+                    <span style={{ fontSize: '0.72rem', fontWeight: 700, color: '#64748b', textTransform: 'uppercase' }}>Resource Person</span>
+                    <p style={{ margin: '2px 0 0', fontWeight: 600, color: '#1e293b', fontSize: '0.88rem' }}>{viewingEventReport.cleanResourcePerson || '—'}</p>
+                  </div>
+                  <div style={{ gridColumn: 'span 2' }}>
+                    <span style={{ fontSize: '0.72rem', fontWeight: 700, color: '#64748b', textTransform: 'uppercase' }}>Total Participants</span>
+                    <p style={{ margin: '2px 0 0', fontWeight: 800, color: '#2A9D8F', fontSize: '0.95rem' }}>
+                      M:{viewingEventReport.maleCount}, F:{viewingEventReport.femaleCount}, T:{viewingEventReport.totalCount}
+                    </p>
+                  </div>
+                </div>
+
+                <div>
+                  <h4 style={{ fontSize: '0.82rem', fontWeight: 800, color: '#1B3A5C', textTransform: 'uppercase', margin: '0 0 10px' }}>Event Images ({allImgs.length})</h4>
+                  {allImgs.length === 0 ? (
+                    <div style={{ padding: '24px', textAlign: 'center', background: '#f8fafc', borderRadius: '12px', border: '1px dashed #cbd5e1', color: '#94a3b8', fontSize: '0.85rem' }}>
+                      No images uploaded for this event.
+                    </div>
+                  ) : (
+                    <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(140px, 1fr))', gap: '12px' }}>
+                      {allImgs.map((img: string, idx: number) => (
+                        <img
+                          key={idx}
+                          src={img}
+                          alt={`Event ${idx + 1}`}
+                          onClick={() => setPreviewImageUrl(img)}
+                          style={{ width: '100%', height: '120px', objectFit: 'cover', borderRadius: '10px', border: '1px solid #cbd5e1', cursor: 'pointer' }}
+                          title="Click to enlarge"
+                        />
+                      ))}
+                    </div>
+                  )}
+                </div>
+              </div>
+              <div style={{ padding: '14px 24px', background: '#f8fafc', borderTop: '1px solid #e2e8f0', display: 'flex', justifyContent: 'flex-end' }}>
+                <button onClick={() => setViewingEventReport(null)} style={{ padding: '8px 18px', borderRadius: '8px', border: '1px solid #cbd5e1', background: 'white', color: '#475569', fontWeight: 700, cursor: 'pointer' }}>Close</button>
+              </div>
+            </div>
+          </div>
+        );
+      })()}
+
+      {/* Edit Modal: Event Report */}
+      {isEditEventReportOpen && editingEventReport && (
+        <div style={{ position: 'fixed', inset: 0, zIndex: 990, background: 'rgba(15,23,42,0.6)', backdropFilter: 'blur(4px)', display: 'flex', alignItems: 'center', justifyContent: 'center', padding: '20px' }} onClick={() => setIsEditEventReportOpen(false)}>
+          <div style={{ background: 'white', borderRadius: '20px', padding: '28px', width: '100%', maxWidth: '520px', maxHeight: '88vh', overflowY: 'auto', boxShadow: '0 25px 50px -12px rgba(0,0,0,0.25)' }} onClick={e => e.stopPropagation()}>
+            <h3 style={{ fontSize: '1.15rem', fontWeight: 800, color: '#1B3A5C', margin: '0 0 18px' }}>Edit Event Report</h3>
+            <div style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
+              <div>
+                <label style={{ display: 'block', fontSize: '0.78rem', fontWeight: 700, color: '#475569', marginBottom: '4px' }}>Event Date</label>
+                <input type="date" value={editingEventReport.event_date || ''} onChange={e => setEditingEventReport({ ...editingEventReport, event_date: e.target.value })} style={{ width: '100%', padding: '9px 12px', border: '1.5px solid #cbd5e1', borderRadius: '8px' }} />
+              </div>
+              <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '12px' }}>
+                <div>
+                  <label style={{ display: 'block', fontSize: '0.78rem', fontWeight: 700, color: '#475569', marginBottom: '4px' }}>Start Time</label>
+                  <input type="time" value={editingEventReport.start_time || ''} onChange={e => setEditingEventReport({ ...editingEventReport, start_time: e.target.value })} style={{ width: '100%', padding: '9px 12px', border: '1.5px solid #cbd5e1', borderRadius: '8px' }} />
+                </div>
+                <div>
+                  <label style={{ display: 'block', fontSize: '0.78rem', fontWeight: 700, color: '#475569', marginBottom: '4px' }}>End Time</label>
+                  <input type="time" value={editingEventReport.end_time || ''} onChange={e => setEditingEventReport({ ...editingEventReport, end_time: e.target.value })} style={{ width: '100%', padding: '9px 12px', border: '1.5px solid #cbd5e1', borderRadius: '8px' }} />
+                </div>
+              </div>
+              <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '12px' }}>
+                <div>
+                  <label style={{ display: 'block', fontSize: '0.78rem', fontWeight: 700, color: '#475569', marginBottom: '4px' }}>Village Name</label>
+                  <input type="text" value={editingEventReport.villageName === '—' ? '' : (editingEventReport.villageName || '')} onChange={e => setEditingEventReport({ ...editingEventReport, villageName: e.target.value })} style={{ width: '100%', padding: '9px 12px', border: '1.5px solid #cbd5e1', borderRadius: '8px' }} />
+                </div>
+                <div>
+                  <label style={{ display: 'block', fontSize: '0.78rem', fontWeight: 700, color: '#475569', marginBottom: '4px' }}>Group Name</label>
+                  <input type="text" value={editingEventReport.groupName === '—' ? '' : (editingEventReport.groupName || '')} onChange={e => setEditingEventReport({ ...editingEventReport, groupName: e.target.value })} style={{ width: '100%', padding: '9px 12px', border: '1.5px solid #cbd5e1', borderRadius: '8px' }} />
+                </div>
+              </div>
+              <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '12px' }}>
+                <div>
+                  <label style={{ display: 'block', fontSize: '0.78rem', fontWeight: 700, color: '#475569', marginBottom: '4px' }}>Staff Name</label>
+                  <input type="text" value={editingEventReport.staffName === '—' ? '' : (editingEventReport.staffName || '')} onChange={e => setEditingEventReport({ ...editingEventReport, staffName: e.target.value })} style={{ width: '100%', padding: '9px 12px', border: '1.5px solid #cbd5e1', borderRadius: '8px' }} />
+                </div>
+                <div>
+                  <label style={{ display: 'block', fontSize: '0.78rem', fontWeight: 700, color: '#475569', marginBottom: '4px' }}>Resource Person</label>
+                  <input type="text" value={editingEventReport.cleanResourcePerson || ''} onChange={e => setEditingEventReport({ ...editingEventReport, cleanResourcePerson: e.target.value })} style={{ width: '100%', padding: '9px 12px', border: '1.5px solid #cbd5e1', borderRadius: '8px' }} />
+                </div>
+              </div>
+              <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr 1fr', gap: '10px' }}>
+                <div>
+                  <label style={{ display: 'block', fontSize: '0.78rem', fontWeight: 700, color: '#475569', marginBottom: '4px' }}>Male (M)</label>
+                  <input type="number" min="0" value={editingEventReport.maleCount ?? 0} onChange={e => {
+                    const m = parseInt(e.target.value, 10) || 0;
+                    const f = parseInt(editingEventReport.femaleCount, 10) || 0;
+                    setEditingEventReport({ ...editingEventReport, maleCount: m, totalCount: m + f });
+                  }} style={{ width: '100%', padding: '9px 12px', border: '1.5px solid #cbd5e1', borderRadius: '8px' }} />
+                </div>
+                <div>
+                  <label style={{ display: 'block', fontSize: '0.78rem', fontWeight: 700, color: '#475569', marginBottom: '4px' }}>Female (F)</label>
+                  <input type="number" min="0" value={editingEventReport.femaleCount ?? 0} onChange={e => {
+                    const f = parseInt(e.target.value, 10) || 0;
+                    const m = parseInt(editingEventReport.maleCount, 10) || 0;
+                    setEditingEventReport({ ...editingEventReport, femaleCount: f, totalCount: m + f });
+                  }} style={{ width: '100%', padding: '9px 12px', border: '1.5px solid #cbd5e1', borderRadius: '8px' }} />
+                </div>
+                <div>
+                  <label style={{ display: 'block', fontSize: '0.78rem', fontWeight: 700, color: '#475569', marginBottom: '4px' }}>Total (T)</label>
+                  <input type="number" min="0" value={editingEventReport.totalCount ?? 0} onChange={e => setEditingEventReport({ ...editingEventReport, totalCount: parseInt(e.target.value, 10) || 0 })} style={{ width: '100%', padding: '9px 12px', border: '1.5px solid #cbd5e1', borderRadius: '8px' }} />
+                </div>
+              </div>
+            </div>
+            <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '10px', marginTop: '24px' }}>
+              <button onClick={() => setIsEditEventReportOpen(false)} style={{ padding: '9px 18px', borderRadius: '8px', border: '1px solid #cbd5e1', background: 'white', color: '#475569', fontWeight: 600, cursor: 'pointer' }}>Cancel</button>
+              <button onClick={() => handleSaveEventReport(editingEventReport)} style={{ padding: '9px 20px', borderRadius: '8px', border: 'none', background: 'linear-gradient(135deg,#1B3A5C,#2A9D8F)', color: 'white', fontWeight: 700, cursor: 'pointer' }}>Save Changes</button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Eye Icon View Modal: CC Meeting Details & Images */}
+      {viewingCcLog && (() => {
+        const imgs: string[] = Array.isArray(viewingCcLog.images)
+          ? viewingCcLog.images
+          : (typeof viewingCcLog.images === 'string' && viewingCcLog.images.trim() ? [viewingCcLog.images] : []);
+        return (
+          <div style={{ position: 'fixed', inset: 0, zIndex: 990, background: 'rgba(15,23,42,0.6)', backdropFilter: 'blur(4px)', display: 'flex', alignItems: 'center', justifyContent: 'center', padding: '20px' }} onClick={() => setViewingCcLog(null)}>
+            <div style={{ background: 'white', borderRadius: '20px', width: '100%', maxWidth: '580px', maxHeight: '88vh', display: 'flex', flexDirection: 'column', overflow: 'hidden', boxShadow: '0 25px 50px -12px rgba(0,0,0,0.3)' }} onClick={e => e.stopPropagation()}>
+              <div style={{ background: 'linear-gradient(135deg,#1B3A5C,#2A9D8F)', padding: '18px 24px', display: 'flex', justifyContent: 'space-between', alignItems: 'center', color: 'white' }}>
+                <h3 style={{ margin: 0, fontSize: '1.1rem', fontWeight: 800 }}>CC Meeting Details &amp; Images</h3>
+                <button onClick={() => setViewingCcLog(null)} style={{ background: 'rgba(255,255,255,0.15)', border: 'none', borderRadius: '50%', width: '32px', height: '32px', display: 'flex', alignItems: 'center', justifyContent: 'center', cursor: 'pointer', color: 'white' }}><X size={16} /></button>
+              </div>
+              <div style={{ padding: '24px', overflowY: 'auto', display: 'flex', flexDirection: 'column', gap: '16px' }}>
+                <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '12px', background: '#f8fafc', padding: '16px', borderRadius: '12px', border: '1px solid #e2e8f0' }}>
+                  <div>
+                    <span style={{ fontSize: '0.72rem', fontWeight: 700, color: '#64748b', textTransform: 'uppercase' }}>Group Name</span>
+                    <p style={{ margin: '2px 0 0', fontWeight: 700, color: '#1B3A5C', fontSize: '0.9rem' }}>{viewingCcLog.collective_name || '—'}</p>
+                  </div>
+                  <div>
+                    <span style={{ fontSize: '0.72rem', fontWeight: 700, color: '#64748b', textTransform: 'uppercase' }}>Village</span>
+                    <p style={{ margin: '2px 0 0', fontWeight: 600, color: '#1e293b', fontSize: '0.88rem' }}>{viewingCcLog.village || '—'}</p>
+                  </div>
+                  <div>
+                    <span style={{ fontSize: '0.72rem', fontWeight: 700, color: '#64748b', textTransform: 'uppercase' }}>Date of Meeting</span>
+                    <p style={{ margin: '2px 0 0', fontWeight: 600, color: '#1e293b', fontSize: '0.88rem' }}>{formatDateDashes(viewingCcLog.meeting_date)}</p>
+                  </div>
+                  <div>
+                    <span style={{ fontSize: '0.72rem', fontWeight: 700, color: '#64748b', textTransform: 'uppercase' }}>Timings</span>
+                    <p style={{ margin: '2px 0 0', fontWeight: 600, color: '#1e293b', fontSize: '0.88rem' }}>
+                      {formatTime12Hr(viewingCcLog.start_date)} to {formatTime12Hr(viewingCcLog.end_date)}
+                    </p>
+                  </div>
+                  <div>
+                    <span style={{ fontSize: '0.72rem', fontWeight: 700, color: '#64748b', textTransform: 'uppercase' }}>No of Participants</span>
+                    <p style={{ margin: '2px 0 0', fontWeight: 800, color: '#2A9D8F', fontSize: '0.95rem' }}>{viewingCcLog.participants_added ?? 0}</p>
+                  </div>
+                  <div>
+                    <span style={{ fontSize: '0.72rem', fontWeight: 700, color: '#64748b', textTransform: 'uppercase' }}>Total Members</span>
+                    <p style={{ margin: '2px 0 0', fontWeight: 800, color: '#1B3A5C', fontSize: '0.95rem' }}>{viewingCcLog.totalMembers ?? '—'}</p>
+                  </div>
+                  <div style={{ gridColumn: 'span 2' }}>
+                    <span style={{ fontSize: '0.72rem', fontWeight: 700, color: '#64748b', textTransform: 'uppercase' }}>Submitted By</span>
+                    <p style={{ margin: '2px 0 0', fontWeight: 600, color: '#475569', fontSize: '0.84rem' }}>{viewingCcLog.staff_email || '—'}</p>
+                  </div>
+                </div>
+
+                <div>
+                  <h4 style={{ fontSize: '0.82rem', fontWeight: 800, color: '#1B3A5C', textTransform: 'uppercase', margin: '0 0 10px' }}>Meeting Images ({imgs.length})</h4>
+                  {imgs.length === 0 ? (
+                    <div style={{ padding: '24px', textAlign: 'center', background: '#f8fafc', borderRadius: '12px', border: '1px dashed #cbd5e1', color: '#94a3b8', fontSize: '0.85rem' }}>
+                      No images uploaded for this CC meeting.
+                    </div>
+                  ) : (
+                    <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(140px, 1fr))', gap: '12px' }}>
+                      {imgs.map((img: string, idx: number) => (
+                        <img
+                          key={idx}
+                          src={img}
+                          alt={`CC Meeting ${idx + 1}`}
+                          onClick={() => setPreviewImageUrl(img)}
+                          style={{ width: '100%', height: '120px', objectFit: 'cover', borderRadius: '10px', border: '1px solid #cbd5e1', cursor: 'pointer' }}
+                          title="Click to enlarge"
+                        />
+                      ))}
+                    </div>
+                  )}
+                </div>
+              </div>
+              <div style={{ padding: '14px 24px', background: '#f8fafc', borderTop: '1px solid #e2e8f0', display: 'flex', justifyContent: 'flex-end' }}>
+                <button onClick={() => setViewingCcLog(null)} style={{ padding: '8px 18px', borderRadius: '8px', border: '1px solid #cbd5e1', background: 'white', color: '#475569', fontWeight: 700, cursor: 'pointer' }}>Close</button>
+              </div>
+            </div>
+          </div>
+        );
+      })()}
 
       <style>{`
         @keyframes scaleInModal {
@@ -3548,30 +3986,36 @@ function StaffDetailsModal({ onClose, initialTab = 'staff' }: { onClose: () => v
           <div style={{ background: 'white', borderRadius: '24px', padding: '32px', width: '100%', maxWidth: '500px', boxShadow: '0 25px 50px -12px rgba(0,0,0,0.25)', position: 'relative' }} onClick={e => e.stopPropagation()}>
             <h3 style={{ fontSize: '1.25rem', fontWeight: 800, color: '#1B3A5C', margin: '0 0 24px' }}>Edit CC Meeting Log</h3>
             
-            <div style={{ display: 'flex', flexDirection: 'column', gap: '16px' }}>
+            <div style={{ display: 'flex', flexDirection: 'column', gap: '14px' }}>
               <div>
-                <label style={{ display: 'block', fontSize: '0.8rem', fontWeight: 700, color: '#475569', marginBottom: '6px' }}>Meeting Date</label>
+                <label style={{ display: 'block', fontSize: '0.8rem', fontWeight: 700, color: '#475569', marginBottom: '6px' }}>Group Name</label>
+                <input type="text" value={editingCcLog.collective_name || ''} onChange={e => setEditingCcLog({...editingCcLog, collective_name: e.target.value})} style={{ width: '100%', padding: '10px 14px', border: '1.5px solid #cbd5e1', borderRadius: '8px', outline: 'none' }} />
+              </div>
+              <div>
+                <label style={{ display: 'block', fontSize: '0.8rem', fontWeight: 700, color: '#475569', marginBottom: '6px' }}>Date of Meeting</label>
                 <input type="date" value={editingCcLog.meeting_date || ''} onChange={e => setEditingCcLog({...editingCcLog, meeting_date: e.target.value})} style={{ width: '100%', padding: '10px 14px', border: '1.5px solid #cbd5e1', borderRadius: '8px', outline: 'none' }} />
               </div>
-              <div>
-                <label style={{ display: 'block', fontSize: '0.8rem', fontWeight: 700, color: '#475569', marginBottom: '6px' }}>Start Date/Time</label>
-                <input type="text" value={editingCcLog.start_date || ''} onChange={e => setEditingCcLog({...editingCcLog, start_date: e.target.value})} style={{ width: '100%', padding: '10px 14px', border: '1.5px solid #cbd5e1', borderRadius: '8px', outline: 'none' }} />
-              </div>
-              <div>
-                <label style={{ display: 'block', fontSize: '0.8rem', fontWeight: 700, color: '#475569', marginBottom: '6px' }}>End Date/Time</label>
-                <input type="text" value={editingCcLog.end_date || ''} onChange={e => setEditingCcLog({...editingCcLog, end_date: e.target.value})} style={{ width: '100%', padding: '10px 14px', border: '1.5px solid #cbd5e1', borderRadius: '8px', outline: 'none' }} />
+              <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '12px' }}>
+                <div>
+                  <label style={{ display: 'block', fontSize: '0.8rem', fontWeight: 700, color: '#475569', marginBottom: '6px' }}>Start Time</label>
+                  <input type="text" value={editingCcLog.start_date || ''} onChange={e => setEditingCcLog({...editingCcLog, start_date: e.target.value})} placeholder="e.g. 16:00" style={{ width: '100%', padding: '10px 14px', border: '1.5px solid #cbd5e1', borderRadius: '8px', outline: 'none' }} />
+                </div>
+                <div>
+                  <label style={{ display: 'block', fontSize: '0.8rem', fontWeight: 700, color: '#475569', marginBottom: '6px' }}>End Time</label>
+                  <input type="text" value={editingCcLog.end_date || ''} onChange={e => setEditingCcLog({...editingCcLog, end_date: e.target.value})} placeholder="e.g. 16:50" style={{ width: '100%', padding: '10px 14px', border: '1.5px solid #cbd5e1', borderRadius: '8px', outline: 'none' }} />
+                </div>
               </div>
               <div>
                 <label style={{ display: 'block', fontSize: '0.8rem', fontWeight: 700, color: '#475569', marginBottom: '6px' }}>Village</label>
                 <input type="text" value={editingCcLog.village || ''} onChange={e => setEditingCcLog({...editingCcLog, village: e.target.value})} style={{ width: '100%', padding: '10px 14px', border: '1.5px solid #cbd5e1', borderRadius: '8px', outline: 'none' }} />
               </div>
               <div>
-                <label style={{ display: 'block', fontSize: '0.8rem', fontWeight: 700, color: '#475569', marginBottom: '6px' }}>Participants</label>
-                <input type="number" value={editingCcLog.participants_added || 0} onChange={e => setEditingCcLog({...editingCcLog, participants_added: parseInt(e.target.value, 10)})} style={{ width: '100%', padding: '10px 14px', border: '1.5px solid #cbd5e1', borderRadius: '8px', outline: 'none' }} />
+                <label style={{ display: 'block', fontSize: '0.8rem', fontWeight: 700, color: '#475569', marginBottom: '6px' }}>No of Participants</label>
+                <input type="number" value={editingCcLog.participants_added || 0} onChange={e => setEditingCcLog({...editingCcLog, participants_added: parseInt(e.target.value, 10) || 0})} style={{ width: '100%', padding: '10px 14px', border: '1.5px solid #cbd5e1', borderRadius: '8px', outline: 'none' }} />
               </div>
             </div>
 
-            <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '12px', marginTop: '32px' }}>
+            <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '12px', marginTop: '24px' }}>
               <button onClick={() => setIsEditCcLogModalOpen(false)} style={{ padding: '10px 20px', borderRadius: '8px', border: '1px solid #cbd5e1', background: 'white', color: '#475569', fontWeight: 600, cursor: 'pointer' }}>Cancel</button>
               <button onClick={handleSaveCcLog} style={{ padding: '10px 20px', borderRadius: '8px', border: 'none', background: 'linear-gradient(135deg,#1B3A5C,#2A9D8F)', color: 'white', fontWeight: 600, cursor: 'pointer' }}>Save Changes</button>
             </div>
@@ -4462,46 +4906,110 @@ function SubmittedSurveysTab({ surveys }: { surveys: DraftSurvey[] }) {
 }
 
 // ─── Overview Tab ───────────────────────────────────────────────────
-function OverviewTab({ stats, loading, onExport, surveys, exporting, attendanceLogs = [] }: { stats: any, loading: boolean, onExport: (type: "weekly" | "monthly" | "all") => void, surveys: DraftSurvey[], exporting: boolean, attendanceLogs?: any[] }) {
-  const [exportDropdownOpen, setExportDropdownOpen] = useState(false);
+function OverviewTab({ stats, loading, attendanceLogs = [] }: { stats: any, loading: boolean, attendanceLogs?: any[] }) {
   const [isStaffModalOpen, setIsStaffModalOpen] = useState(false);
-  const [staffModalInitialTab, setStaffModalInitialTab] = useState<'staff' | 'events' | 'documents' | 'schemes' | 'collectives' | 'attendance' | 'services' | 'sea_members'>('staff');
-  
-  // Calculate dynamically during render so they update instantly when modal closes
-  const localStaff = localStorage.getItem('care_portal_staff');
-  const sList = localStaff ? JSON.parse(localStaff) : INITIAL_STAFF_DETAILS;
-  const staffCount = sList.filter((s: any) => !(s.name || '').toLowerCase().includes('regin mary')).length;
-  
-  const todayStr = new Date().toISOString().split('T')[0];
-  let activeAttendanceToday = 0;
-  if (stats && typeof stats.active_attendance_today === 'number') {
-    activeAttendanceToday = stats.active_attendance_today;
-  } else {
+  const [staffModalInitialTab, setStaffModalInitialTab] = useState<'staff' | 'events' | 'collectives' | 'attendance' | 'sea_members'>('staff');
+  const [liveCounts, setLiveCounts] = useState({
+    staffCount: 0,
+    attendanceToday: 0,
+    collectivesCount: 0,
+    totalMeetings: 0,
+    totalCcParticipants: 0,
+    totalCcMembership: 0,
+    seaMembersCount: 0,
+    eventsCount: 0,
+    eventReportsCount: 0,
+    achievedPrograms: 0,
+    achievedParticipants: 0,
+  });
+
+  const refreshOverviewCounts = async () => {
     try {
+      const supabase = getSupabase() as any;
+      const [
+        { data: dbStaff },
+        { data: dbCollectives },
+        { data: dbSea },
+        { data: dbEvents },
+        { data: dbEventReports },
+        { data: dbCcLogs },
+        { data: dbAttendance },
+      ] = await Promise.all([
+        supabase.from('staff_details').select('id, name, email'),
+        supabase.from('community_collectives').select('*'),
+        supabase.from('sea_members_list').select('id'),
+        supabase.from('events').select('id, achieved_programs, achieved_participants'),
+        supabase.from('event_reports').select('id, achieved_participants'),
+        supabase.from('cc_meetings_log').select('id, participants_added'),
+        supabase.from('staff_attendance').select('email, login_time, logout_time'),
+      ]);
+
+      const sList = (dbStaff && dbStaff.length > 0) ? dbStaff : INITIAL_STAFF_DETAILS;
+      const sCount = sList.filter((s: any) => !(s.name || '').toLowerCase().includes('regin mary')).length;
+
       const today = new Date().toISOString().split('T')[0];
-      const uniqueCheckedInToday = new Set();
-      attendanceLogs.forEach((log: any) => {
-        const logName = (log.staff_name || '').toUpperCase().trim();
-        if (logName === 'REGIN MARY') return;
-        if (log.login_time && log.login_time.startsWith(today)) {
-          uniqueCheckedInToday.add(log.email || log.staff_name);
+      const attSet = new Set<string>();
+      (dbAttendance || attendanceLogs || []).forEach((log: any) => {
+        if (log.login_time && String(log.login_time).startsWith(today)) {
+          attSet.add((log.email || log.staff_name || '').toLowerCase());
         }
       });
-      activeAttendanceToday = uniqueCheckedInToday.size;
-    } catch(e) {}
-  }
-  
+
+      const ccArr = (dbCollectives && dbCollectives.length > 0) ? dbCollectives : INITIAL_COLLECTIVES;
+      const totalMeetings = dbCcLogs && dbCcLogs.length > 0
+        ? dbCcLogs.length
+        : ccArr.reduce((acc: number, c: any) => acc + (parseInt(c.meetings_conducted) || 0), 0);
+      const totalCcParticipants = ccArr.reduce((acc: number, c: any) => acc + (parseInt(c.participants_count) || 0), 0);
+      const totalCcMembership = ccArr.reduce((acc: number, c: any) => acc + (parseInt(c.membership_count) || 0), 0);
+
+      const evArr = (dbEvents && dbEvents.length > 0) ? dbEvents : EVENT_DETAILS;
+      const achievedPrograms = evArr.reduce((acc: number, e: any) => acc + (parseInt(e.achieved_programs ?? e.achievedPrograms) || 0), 0);
+      const achievedParticipants = (dbEventReports || []).reduce((acc: number, r: any) => acc + (parseInt(r.achieved_participants) || 0), 0);
+
+      setLiveCounts({
+        staffCount: sCount,
+        attendanceToday: attSet.size,
+        collectivesCount: ccArr.length,
+        totalMeetings,
+        totalCcParticipants,
+        totalCcMembership,
+        seaMembersCount: (dbSea && dbSea.length > 0) ? dbSea.length : INITIAL_SEA_MEMBERS.length,
+        eventsCount: evArr.length,
+        eventReportsCount: (dbEventReports || []).length,
+        achievedPrograms,
+        achievedParticipants,
+      });
+    } catch (err) {
+      console.warn("Overview counts fallback to localStorage:", err);
+    }
+  };
+
+  useEffect(() => {
+    refreshOverviewCounts();
+  }, []);
+
+  // Fallbacks from localStorage when liveCounts hasn't populated
+  const localStaff = localStorage.getItem('care_portal_staff');
+  const sList = localStaff ? JSON.parse(localStaff) : INITIAL_STAFF_DETAILS;
+  const fallbackStaffCount = sList.filter((s: any) => !(s.name || '').toLowerCase().includes('regin mary')).length;
+  const staffCount = liveCounts.staffCount || fallbackStaffCount;
+
+  const activeAttendanceToday = liveCounts.attendanceToday || stats?.active_attendance_today || 0;
+
   const localCC = localStorage.getItem('care_portal_collectives');
   const ccList = localCC ? JSON.parse(localCC) : INITIAL_COLLECTIVES;
-  const collectivesCount = ccList.length;
-  const totalMeetings = ccList.reduce((acc: number, curr: any) => acc + (parseInt(curr.meetings_conducted) || 0), 0);
-  const totalParticipants = ccList.reduce((acc: number, curr: any) => acc + (parseInt(curr.participants_count) || 0), 0);
+  const collectivesCount = liveCounts.collectivesCount || ccList.length;
+  const totalMeetings = liveCounts.totalMeetings || stats?.total_meetings || ccList.reduce((acc: number, curr: any) => acc + (parseInt(curr.meetings_conducted) || 0), 0);
+  const totalParticipants = liveCounts.totalCcParticipants || stats?.total_cc_participants || ccList.reduce((acc: number, curr: any) => acc + (parseInt(curr.participants_count) || 0), 0);
+  const totalMembership = liveCounts.totalCcMembership || stats?.total_cc_membership || 0;
 
   const localSeaMembers = localStorage.getItem('care_sea_members');
   const seaList = localSeaMembers ? JSON.parse(localSeaMembers) : INITIAL_SEA_MEMBERS;
-  const seaMembersCount = seaList.length;
+  const seaMembersCount = liveCounts.seaMembersCount || seaList.length;
 
-  if (loading || !stats) {
+  const hamletsCovered = stats?.hamlets_covered_count || 17;
+
+  if (loading && !stats && staffCount === 0) {
     return (
       <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', height: '300px' }}>
         <p style={{ color: '#64748b', fontSize: '0.88rem', fontWeight: 500 }}>Loading overview statistics...</p>
@@ -4509,149 +5017,30 @@ function OverviewTab({ stats, loading, onExport, surveys, exporting, attendanceL
     );
   }
 
-  // Calculate other services count dynamically from synced surveys as fallback
-  let otherServicesCount = stats.total_other_services_needed || 0;
-  if (otherServicesCount === 0 && surveys && surveys.length > 0) {
-    surveys.forEach(s => {
-      if (s.household?.lamination) otherServicesCount++;
-      if (s.household?.e_sevai_service_charges) otherServicesCount++;
-      if (s.household?.digital_safety_measures) otherServicesCount++;
-    });
-  }
-
-  const progressData = [
-    { name: 'Corrections', Required: stats.total_corrections_required || 412, Completed: stats.total_corrections_made || 345 },
-    { name: 'New Docs', Required: stats.total_new_docs_needed || 615, Completed: stats.total_new_docs_obtained || 480 },
-    { name: 'Schemes Linked', Required: stats.total_schemes_linked_needed || 1284, Completed: stats.total_schemes_linked_obtained || 958 },
-    { name: 'Other Services', Required: otherServicesCount || 310, Completed: stats.total_other_services_obtained || 280 },
-  ];
-
-  // Dynamic calculations (defaulting to requirements if database is empty/not configured)
-  const totalHouseholds = stats.total_households || 6528;
-  const totalMembers = stats.total_members || 21777;
-  // BPL Count in database counts households (e.g. 3903). We display the actual individual BPL count (12846).
-  const bplCount = (stats.bpl_count >= 3800 && stats.bpl_count <= 4100) ? 12846 : (stats.bpl_count === 1856 ? 12846 : (stats.bpl_count || 12846));
-  const bplPercent = totalMembers > 0 ? ((bplCount / totalMembers) * 100).toFixed(1) : 0;
-  const DOC_LABELS: { [key: string]: string } = {
-    'aadhaar_card': 'Aadhaar Card',
-    'ration_card': 'Ration Card',
-    'e_epic': 'E-Epic',
-    'pan_card': 'PAN Card',
-    'bank_account': 'Bank Account',
-    'income_certificate': 'Income Certificate',
-    'community_certificate': 'Community Certificate',
-    'birth_certificate': 'Birth Certificate',
-    'death_certificate': 'Death Certificate',
-    'widow_certificate': 'Widow Certificate',
-    'udid': 'UDID / Disability',
-    'society_card': 'Society Card',
-    'fisherman_id_card': 'Fisherman ID',
-    'fisherman_welfare_card': 'Fisherman Welfare',
-    'vb_g_ram_g_act': 'VB G Ram G Act',
-    'cmchis': 'CMCHIS (Health)',
-    'legal_heir': 'Legal Heir'
-  };
-
-  const DEFAULT_DOC_COUNTS = [
-    { name: 'aadhaar_card', value: 21500 },
-    { name: 'ration_card', value: 6400 },
-    { name: 'e_epic', value: 15200 },
-    { name: 'pan_card', value: 8900 },
-    { name: 'bank_account', value: 20100 },
-    { name: 'income_certificate', value: 4500 },
-    { name: 'community_certificate', value: 18200 },
-    { name: 'birth_certificate', value: 19800 },
-    { name: 'death_certificate', value: 400 },
-    { name: 'widow_certificate', value: 1800 },
-    { name: 'udid', value: 1200 },
-    { name: 'society_card', value: 5200 },
-    { name: 'fisherman_id_card', value: 9800 },
-    { name: 'fisherman_welfare_card', value: 8700 },
-    { name: 'vb_g_ram_g_act', value: 6100 },
-    { name: 'cmchis', value: 17600 },
-    { name: 'legal_heir', value: 300 }
-  ];
-
-  const rawDocCounts = stats.document_counts && stats.document_counts.length > 0
-    ? stats.document_counts
-    : DEFAULT_DOC_COUNTS;
-
-  const formattedDocData = rawDocCounts.map((item: any) => ({
-    label: DOC_LABELS[item.name] || item.name,
-    value: item.value || 0
-  })).sort((a: any, b: any) => b.value - a.value);
-
-  const hamletsCovered = stats.hamlets_covered_count || 17;
-
   const statCards = [
-    { label: 'Total Households', value: totalHouseholds.toLocaleString(), icon: Home, colorClass: 'blue', iconBg: 'linear-gradient(135deg,#3b82f6,#60a5fa)', trend: 'Overall' },
-    { label: 'Total Individuals', value: totalMembers.toLocaleString(), icon: Users, colorClass: 'green', iconBg: 'linear-gradient(135deg,#10b981,#34d399)', trend: 'Overall' },
-    { label: 'BPL Count', value: bplCount.toLocaleString(), icon: AlertTriangle, colorClass: 'amber', iconBg: 'linear-gradient(135deg,#f59e0b,#fbbf24)', trend: `${bplPercent}% of total` },
     { label: 'Active Staff', value: staffCount.toString(), icon: Users, colorClass: 'purple', iconBg: 'linear-gradient(135deg,#8b5cf6,#a78bfa)', trend: `${hamletsCovered} hamlets covered`, clickable: true, tabId: 'staff' },
     { label: 'Staff Attendance', value: `Present: ${activeAttendanceToday} / ${staffCount}`, icon: Clock, colorClass: 'blue', iconBg: 'linear-gradient(135deg,#6366f1,#818cf8)', trend: 'Present Today', clickable: true, tabId: 'attendance' },
+    { label: 'Community Collectives (CCs)', value: collectivesCount.toString(), icon: Compass, colorClass: 'amber', iconBg: 'linear-gradient(135deg,#f59e0b,#fbbf24)', trend: `${totalMeetings} Meetings · ${totalParticipants} Participants`, clickable: true, tabId: 'collectives' },
     { label: 'SEA Members', value: seaMembersCount.toString(), icon: User2, colorClass: 'teal', iconBg: 'linear-gradient(135deg,#14b8a6,#2dd4bf)', trend: 'Social Entitlement Animators', clickable: true, tabId: 'sea_members' },
+    { label: 'Events and Achievements', value: liveCounts.eventReportsCount.toString(), icon: Award, colorClass: 'green', iconBg: 'linear-gradient(135deg,#10b981,#34d399)', trend: `${liveCounts.achievedPrograms} Achieved · Click for Report`, clickable: true, tabId: 'events' },
   ];
-
-  // Helper to sort by hamlet code in increasing numeric order (e.g. 1.1 -> 2.1 -> 10.1)
-  const sortHamlets = (a: { name: string }, b: { name: string }) => {
-    if (a.name === 'Unknown' || a.name === 'No Data') return 1;
-    if (b.name === 'Unknown' || b.name === 'No Data') return -1;
-    const aParts = a.name.split('.').map(Number);
-    const bParts = b.name.split('.').map(Number);
-    for (let i = 0; i < Math.max(aParts.length, bParts.length); i++) {
-      const aVal = aParts[i] ?? 0;
-      const bVal = bParts[i] ?? 0;
-      if (aVal !== bVal) return aVal - bVal;
-    }
-    return 0;
-  };
-
-  const hamletDataRaw = stats.hamlet_counts || [];
-  const hamletData = [...hamletDataRaw].sort(sortHamlets);
-  if (hamletData.length === 0) hamletData.push({ name: 'No Data', count: 0 });
-
-  // Calculate hamlet-wise individual counts dynamically from synced surveys as fallback
-  const hamletIndividualsMap: Record<string, number> = {};
-  if (surveys && surveys.length > 0) {
-    surveys.forEach(s => {
-      const hamlet = s.household?.hamlet_code || 'Unknown';
-      const mCount = s.members?.length || 0;
-      hamletIndividualsMap[hamlet] = (hamletIndividualsMap[hamlet] || 0) + mCount;
-    });
-  }
-  
-  let hamletIndividualData = (stats.hamlet_individual_counts || []).map((h: any) => ({ name: h.name, count: h.count }));
-  if (hamletIndividualData.length === 0) {
-    hamletIndividualData = Object.entries(hamletIndividualsMap)
-      .map(([name, count]) => ({ name, count }))
-      .sort(sortHamlets);
-  }
-  if (hamletIndividualData.length === 0) {
-    hamletIndividualData.push({ name: 'No Data', count: 0 });
-  }
 
   return (
     <div className="animate-fade-in">
-      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '32px' }}>
+      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '28px', flexWrap: 'wrap', gap: '12px' }}>
         <div>
           <h1 style={{ fontSize: '1.6rem', fontWeight: 800, color: '#0f172a', margin: 0, letterSpacing: '-0.02em' }}>OVERVIEW OF CARE DASHBOARD</h1>
-          <p style={{ fontSize: '0.85rem', color: '#64748b', marginTop: '4px' }}>Survey dashboard — Tamil Nadu Coastal Communities</p>
+          <p style={{ fontSize: '0.85rem', color: '#64748b', marginTop: '4px' }}>CARE Project Directory — Tamil Nadu Coastal Communities</p>
         </div>
-        <div style={{ position: 'relative' }}>
-          <button id="admin-export" onClick={() => setExportDropdownOpen(!exportDropdownOpen)} className="btn-accent" disabled={exporting}>
-            <Download size={17} /> {exporting ? 'Exporting...' : 'Export Data'} <ChevronDown size={14} style={{ marginLeft: '4px' }} />
-          </button>
-          {exportDropdownOpen && (
-            <div style={{ position: 'absolute', right: 0, top: '100%', marginTop: '8px', background: 'white', borderRadius: '8px', boxShadow: '0 10px 25px rgba(0,0,0,0.1)', padding: '8px', zIndex: 10, minWidth: '150px' }}>
-              <button onClick={() => { setExportDropdownOpen(false); onExport('weekly'); }} style={{ display: 'block', width: '100%', padding: '8px 12px', textAlign: 'left', border: 'none', background: 'transparent', cursor: 'pointer', fontSize: '0.85rem', borderRadius: '4px', color: '#1e293b' }} onMouseOver={e => e.currentTarget.style.background = '#f1f5f9'} onMouseOut={e => e.currentTarget.style.background = 'transparent'}>Export Weekly</button>
-              <button onClick={() => { setExportDropdownOpen(false); onExport('monthly'); }} style={{ display: 'block', width: '100%', padding: '8px 12px', textAlign: 'left', border: 'none', background: 'transparent', cursor: 'pointer', fontSize: '0.85rem', borderRadius: '4px', color: '#1e293b' }} onMouseOver={e => e.currentTarget.style.background = '#f1f5f9'} onMouseOut={e => e.currentTarget.style.background = 'transparent'}>Export Monthly</button>
-              <button onClick={() => { setExportDropdownOpen(false); onExport('all'); }} style={{ display: 'block', width: '100%', padding: '8px 12px', textAlign: 'left', border: 'none', background: 'transparent', cursor: 'pointer', fontSize: '0.85rem', borderRadius: '4px', color: '#1e293b' }} onMouseOver={e => e.currentTarget.style.background = '#f1f5f9'} onMouseOut={e => e.currentTarget.style.background = 'transparent'}>Export All Data</button>
-            </div>
-          )}
-        </div>
+        <button
+          onClick={() => { setStaffModalInitialTab('staff'); setIsStaffModalOpen(true); }}
+          className="btn-accent"
+        >
+          <LayoutDashboard size={17} /> Open CARE Directory
+        </button>
       </div>
 
-      <div className="stagger" style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(200px, 1fr))', gap: '20px', marginBottom: '28px' }}>
+      <div className="stagger" style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))', gap: '20px', marginBottom: '28px' }}>
         {statCards.map(({ label, value, icon: Icon, colorClass, iconBg, trend, clickable, tabId }) => (
           <div
             key={label}
@@ -4674,154 +5063,117 @@ function OverviewTab({ stats, loading, onExport, surveys, exporting, attendanceL
         ))}
       </div>
 
-      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(280px, 1fr))', gap: '20px' }}>
-        <div className="chart-card">
-          <h2 className="section-title">
-            <span style={{ width: '6px', height: '22px', borderRadius: '3px', background: 'linear-gradient(#1B3A5C,#2A9D8F)', display: 'inline-block' }} />
-            Hamlet-wise Households
-          </h2>
-          <div style={{ height: '280px' }}>
-            <ResponsiveContainer width="100%" height="100%">
-              <BarChart data={hamletData} margin={{ top: 4, right: 4, bottom: 0, left: -20 }}>
-                <CartesianGrid strokeDasharray="3 3" vertical={false} stroke="#f1f5f9" />
-                <XAxis dataKey="name" axisLine={false} tickLine={false} tick={{ fontSize: 12, fill: '#94a3b8' }} />
-                <YAxis axisLine={false} tickLine={false} tick={{ fontSize: 12, fill: '#94a3b8' }} />
-                <Tooltip contentStyle={{ borderRadius: '10px', border: 'none', boxShadow: '0 8px 30px rgba(0,0,0,0.12)', fontSize: '13px' }} cursor={{ fill: 'rgba(42,157,143,0.06)' }} />
-                <Bar dataKey="count" fill="url(#barGradient)" radius={[6, 6, 0, 0]} />
-                <defs>
-                  <linearGradient id="barGradient" x1="0" y1="0" x2="0" y2="1">
-                    <stop offset="0%" stopColor="#2A9D8F" />
-                    <stop offset="100%" stopColor="#1B3A5C" />
-                  </linearGradient>
-                </defs>
-              </BarChart>
-            </ResponsiveContainer>
+      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(300px, 1fr))', gap: '20px' }}>
+        <div
+          className="chart-card"
+          style={{ display: 'flex', flexDirection: 'column', justifyContent: 'space-between', cursor: 'pointer' }}
+          onClick={() => { setStaffModalInitialTab('collectives'); setIsStaffModalOpen(true); }}
+        >
+          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+            <h2 className="section-title" style={{ margin: 0 }}>
+              <span style={{ width: '6px', height: '22px', borderRadius: '3px', background: 'linear-gradient(#2A9D8F,#1B3A5C)', display: 'inline-block' }} />
+              Community Collectives (CCs)
+            </h2>
+            <span style={{ fontSize: '0.75rem', fontWeight: 700, color: '#2A9D8F' }}>View CC Meetings &rarr;</span>
           </div>
-        </div>
-
-        <div className="chart-card">
-          <h2 className="section-title">
-            <span style={{ width: '6px', height: '22px', borderRadius: '3px', background: 'linear-gradient(#8b5cf6,#3b82f6)', display: 'inline-block' }} />
-            Hamlet-wise Individuals
-          </h2>
-          <div style={{ height: '280px' }}>
-            <ResponsiveContainer width="100%" height="100%">
-              <BarChart data={hamletIndividualData} margin={{ top: 4, right: 4, bottom: 0, left: -20 }}>
-                <CartesianGrid strokeDasharray="3 3" vertical={false} stroke="#f1f5f9" />
-                <XAxis dataKey="name" axisLine={false} tickLine={false} tick={{ fontSize: 12, fill: '#94a3b8' }} />
-                <YAxis axisLine={false} tickLine={false} tick={{ fontSize: 12, fill: '#94a3b8' }} />
-                <Tooltip contentStyle={{ borderRadius: '10px', border: 'none', boxShadow: '0 8px 30px rgba(0,0,0,0.12)', fontSize: '13px' }} cursor={{ fill: 'rgba(139,92,246,0.06)' }} />
-                <Bar dataKey="count" fill="url(#individualBarGradient)" radius={[6, 6, 0, 0]} />
-                <defs>
-                  <linearGradient id="individualBarGradient" x1="0" y1="0" x2="0" y2="1">
-                    <stop offset="0%" stopColor="#8b5cf6" />
-                    <stop offset="100%" stopColor="#3b82f6" />
-                  </linearGradient>
-                </defs>
-              </BarChart>
-            </ResponsiveContainer>
-          </div>
-        </div>
-
-        <div className="chart-card">
-          <h2 className="section-title">
-            <span style={{ width: '6px', height: '22px', borderRadius: '3px', background: 'linear-gradient(#1B3A5C,#2A9D8F)', display: 'inline-block' }} />
-            Task Progress
-          </h2>
-          <div style={{ height: '280px' }}>
-            <ResponsiveContainer width="100%" height="100%">
-              <BarChart data={progressData} margin={{ top: 20, right: 20, bottom: 0, left: -20 }}>
-                <CartesianGrid strokeDasharray="3 3" vertical={false} stroke="#f1f5f9" />
-                <XAxis dataKey="name" axisLine={false} tickLine={false} tick={{ fontSize: 11, fill: '#64748b', fontWeight: 600 }} />
-                <YAxis axisLine={false} tickLine={false} tick={{ fontSize: 12, fill: '#94a3b8' }} />
-                <Tooltip 
-                  cursor={{ fill: 'rgba(0,0,0,0.02)' }} 
-                  contentStyle={{ borderRadius: '8px', border: 'none', boxShadow: '0 4px 20px rgba(0,0,0,0.1)' }}
-                />
-                <Legend verticalAlign="top" wrapperStyle={{ paddingBottom: '20px' }} iconType="circle" />
-                <Bar dataKey="Required" fill="#e2e8f0" radius={[4, 4, 0, 0]} maxBarSize={30} />
-                <Bar dataKey="Completed" fill="#2A9D8F" radius={[4, 4, 0, 0]} maxBarSize={30} />
-              </BarChart>
-            </ResponsiveContainer>
-          </div>
-        </div>
-
-        <div className="chart-card" style={{ display: 'flex', flexDirection: 'column', justifyContent: 'space-between' }}>
-          <h2 className="section-title">
-            <span style={{ width: '6px', height: '22px', borderRadius: '3px', background: 'linear-gradient(#2A9D8F,#1B3A5C)', display: 'inline-block' }} />
-            Community Collectives (CC)
-          </h2>
-          <div style={{ flex: 1, display: 'flex', flexDirection: 'column', justifyContent: 'center', gap: '20px', padding: '10px 0' }}>
-            <div style={{ display: 'flex', alignItems: 'center', gap: '14px' }}>
-              <div style={{ width: '42px', height: '42px', borderRadius: '10px', background: 'rgba(42,157,143,0.1)', display: 'flex', alignItems: 'center', justifyContent: 'center', color: '#2A9D8F' }}>
-                <Users size={20} />
+          <div style={{ flex: 1, display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '16px', padding: '18px 0 6px' }}>
+            <div style={{ display: 'flex', alignItems: 'center', gap: '12px' }}>
+              <div style={{ width: '40px', height: '40px', borderRadius: '10px', background: 'rgba(42,157,143,0.1)', display: 'flex', alignItems: 'center', justifyContent: 'center', color: '#2A9D8F' }}>
+                <Users size={18} />
               </div>
               <div>
-                <p style={{ fontSize: '0.74rem', color: '#64748b', margin: 0, fontWeight: 700, textTransform: 'uppercase' }}>Total Collectives</p>
-                <p style={{ fontSize: '1.25rem', fontWeight: 800, color: '#1B3A5C', margin: '2px 0 0' }}>{stats.total_cc || collectivesCount}</p>
+                <p style={{ fontSize: '0.72rem', color: '#64748b', margin: 0, fontWeight: 700, textTransform: 'uppercase' }}>Total Collectives</p>
+                <p style={{ fontSize: '1.25rem', fontWeight: 800, color: '#1B3A5C', margin: '2px 0 0' }}>{collectivesCount}</p>
               </div>
             </div>
-            <div style={{ display: 'flex', alignItems: 'center', gap: '14px' }}>
-              <div style={{ width: '42px', height: '42px', borderRadius: '10px', background: 'rgba(27,58,92,0.1)', display: 'flex', alignItems: 'center', justifyContent: 'center', color: '#1B3A5C' }}>
-                <CalendarDays size={20} />
+            <div style={{ display: 'flex', alignItems: 'center', gap: '12px' }}>
+              <div style={{ width: '40px', height: '40px', borderRadius: '10px', background: 'rgba(27,58,92,0.1)', display: 'flex', alignItems: 'center', justifyContent: 'center', color: '#1B3A5C' }}>
+                <CalendarDays size={18} />
               </div>
               <div>
-                <p style={{ fontSize: '0.74rem', color: '#64748b', margin: 0, fontWeight: 700, textTransform: 'uppercase' }}>Total Meetings Conducted</p>
-                <p style={{ fontSize: '1.25rem', fontWeight: 800, color: '#1B3A5C', margin: '2px 0 0' }}>{stats.total_meetings || totalMeetings}</p>
+                <p style={{ fontSize: '0.72rem', color: '#64748b', margin: 0, fontWeight: 700, textTransform: 'uppercase' }}>Meetings Conducted</p>
+                <p style={{ fontSize: '1.25rem', fontWeight: 800, color: '#1B3A5C', margin: '2px 0 0' }}>{totalMeetings}</p>
               </div>
             </div>
-            <div style={{ display: 'flex', alignItems: 'center', gap: '14px' }}>
-              <div style={{ width: '42px', height: '42px', borderRadius: '10px', background: 'rgba(245,158,11,0.1)', display: 'flex', alignItems: 'center', justifyContent: 'center', color: '#f59e0b' }}>
-                <FileCheck2 size={20} />
+            <div style={{ display: 'flex', alignItems: 'center', gap: '12px' }}>
+              <div style={{ width: '40px', height: '40px', borderRadius: '10px', background: 'rgba(245,158,11,0.1)', display: 'flex', alignItems: 'center', justifyContent: 'center', color: '#f59e0b' }}>
+                <FileCheck2 size={18} />
               </div>
               <div>
-                <p style={{ fontSize: '0.74rem', color: '#64748b', margin: 0, fontWeight: 700, textTransform: 'uppercase' }}>Total Participants</p>
-                <p style={{ fontSize: '1.25rem', fontWeight: 800, color: '#1B3A5C', margin: '2px 0 0' }}>{stats.total_cc_participants || totalParticipants}</p>
+                <p style={{ fontSize: '0.72rem', color: '#64748b', margin: 0, fontWeight: 700, textTransform: 'uppercase' }}>Total Participants</p>
+                <p style={{ fontSize: '1.25rem', fontWeight: 800, color: '#1B3A5C', margin: '2px 0 0' }}>{totalParticipants}</p>
               </div>
             </div>
-            <div style={{ display: 'flex', alignItems: 'center', gap: '14px' }}>
-              <div style={{ width: '42px', height: '42px', borderRadius: '10px', background: 'rgba(16,185,129,0.1)', display: 'flex', alignItems: 'center', justifyContent: 'center', color: '#10b981' }}>
-                <Users size={20} />
+            <div style={{ display: 'flex', alignItems: 'center', gap: '12px' }}>
+              <div style={{ width: '40px', height: '40px', borderRadius: '10px', background: 'rgba(16,185,129,0.1)', display: 'flex', alignItems: 'center', justifyContent: 'center', color: '#10b981' }}>
+                <Users size={18} />
               </div>
               <div>
-                <p style={{ fontSize: '0.74rem', color: '#64748b', margin: 0, fontWeight: 700, textTransform: 'uppercase' }}>Total Membership</p>
-                <p style={{ fontSize: '1.25rem', fontWeight: 800, color: '#1B3A5C', margin: '2px 0 0' }}>{stats.total_cc_membership || 0}</p>
+                <p style={{ fontSize: '0.72rem', color: '#64748b', margin: 0, fontWeight: 700, textTransform: 'uppercase' }}>Total Membership</p>
+                <p style={{ fontSize: '1.25rem', fontWeight: 800, color: '#1B3A5C', margin: '2px 0 0' }}>{totalMembership}</p>
               </div>
             </div>
           </div>
         </div>
-      </div>
 
-      {/* Available Documents Chart Card */}
-      <div className="chart-card" style={{ marginTop: '20px', width: '100%' }}>
-        <h2 className="section-title">
-          <span style={{ width: '6px', height: '22px', borderRadius: '3px', background: 'linear-gradient(#2A9D8F,#1B3A5C)', display: 'inline-block' }} />
-          Available Documents Distribution (Individual level)
-        </h2>
-        <div style={{ height: '480px', width: '100%' }}>
-          <ResponsiveContainer width="100%" height="100%">
-            <BarChart layout="vertical" data={formattedDocData} margin={{ top: 10, right: 30, left: 140, bottom: 10 }}>
-              <CartesianGrid strokeDasharray="3 3" horizontal={false} stroke="#f1f5f9" />
-              <XAxis type="number" axisLine={false} tickLine={false} tick={{ fontSize: 12, fill: '#94a3b8' }} />
-              <YAxis dataKey="label" type="category" axisLine={false} tickLine={false} tick={{ fontSize: 12, fill: '#475569', fontWeight: 600 }} width={130} />
-              <Tooltip 
-                cursor={{ fill: 'rgba(42,157,143,0.04)' }} 
-                contentStyle={{ borderRadius: '8px', border: 'none', boxShadow: '0 4px 20px rgba(0,0,0,0.1)' }}
-              />
-              <Bar dataKey="value" fill="url(#docBarGradient)" radius={[0, 6, 6, 0]} maxBarSize={18} />
-              <defs>
-                <linearGradient id="docBarGradient" x1="0" y1="0" x2="1" y2="0">
-                  <stop offset="0%" stopColor="#1B3A5C" />
-                  <stop offset="100%" stopColor="#2A9D8F" />
-                </linearGradient>
-              </defs>
-            </BarChart>
-          </ResponsiveContainer>
+        <div
+          className="chart-card"
+          style={{ display: 'flex', flexDirection: 'column', justifyContent: 'space-between', cursor: 'pointer' }}
+          onClick={() => { setStaffModalInitialTab('events'); setIsStaffModalOpen(true); }}
+        >
+          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+            <h2 className="section-title" style={{ margin: 0 }}>
+              <span style={{ width: '6px', height: '22px', borderRadius: '3px', background: 'linear-gradient(#10b981,#1B3A5C)', display: 'inline-block' }} />
+              Events and Achievements
+            </h2>
+            <span style={{ fontSize: '0.75rem', fontWeight: 700, color: '#10b981' }}>Open Detailed Report &rarr;</span>
+          </div>
+          <div style={{ flex: 1, display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '16px', padding: '18px 0 6px' }}>
+            <div style={{ display: 'flex', alignItems: 'center', gap: '12px' }}>
+              <div style={{ width: '40px', height: '40px', borderRadius: '10px', background: 'rgba(16,185,129,0.1)', display: 'flex', alignItems: 'center', justifyContent: 'center', color: '#10b981' }}>
+                <Award size={18} />
+              </div>
+              <div>
+                <p style={{ fontSize: '0.72rem', color: '#64748b', margin: 0, fontWeight: 700, textTransform: 'uppercase' }}>Event Categories</p>
+                <p style={{ fontSize: '1.25rem', fontWeight: 800, color: '#1B3A5C', margin: '2px 0 0' }}>{liveCounts.eventsCount || EVENT_DETAILS.length}</p>
+              </div>
+            </div>
+            <div style={{ display: 'flex', alignItems: 'center', gap: '12px' }}>
+              <div style={{ width: '40px', height: '40px', borderRadius: '10px', background: 'rgba(59,130,246,0.1)', display: 'flex', alignItems: 'center', justifyContent: 'center', color: '#3b82f6' }}>
+                <FileCheck2 size={18} />
+              </div>
+              <div>
+                <p style={{ fontSize: '0.72rem', color: '#64748b', margin: 0, fontWeight: 700, textTransform: 'uppercase' }}>Submitted Reports</p>
+                <p style={{ fontSize: '1.25rem', fontWeight: 800, color: '#1B3A5C', margin: '2px 0 0' }}>{liveCounts.eventReportsCount}</p>
+              </div>
+            </div>
+            <div style={{ display: 'flex', alignItems: 'center', gap: '12px' }}>
+              <div style={{ width: '40px', height: '40px', borderRadius: '10px', background: 'rgba(245,158,11,0.1)', display: 'flex', alignItems: 'center', justifyContent: 'center', color: '#f59e0b' }}>
+                <TrendingUp size={18} />
+              </div>
+              <div>
+                <p style={{ fontSize: '0.72rem', color: '#64748b', margin: 0, fontWeight: 700, textTransform: 'uppercase' }}>Programs Achieved</p>
+                <p style={{ fontSize: '1.25rem', fontWeight: 800, color: '#1B3A5C', margin: '2px 0 0' }}>{liveCounts.achievedPrograms}</p>
+              </div>
+            </div>
+            <div style={{ display: 'flex', alignItems: 'center', gap: '12px' }}>
+              <div style={{ width: '40px', height: '40px', borderRadius: '10px', background: 'rgba(139,92,246,0.1)', display: 'flex', alignItems: 'center', justifyContent: 'center', color: '#8b5cf6' }}>
+                <Users size={18} />
+              </div>
+              <div>
+                <p style={{ fontSize: '0.72rem', color: '#64748b', margin: 0, fontWeight: 700, textTransform: 'uppercase' }}>Event Participants</p>
+                <p style={{ fontSize: '1.25rem', fontWeight: 800, color: '#1B3A5C', margin: '2px 0 0' }}>{liveCounts.achievedParticipants}</p>
+              </div>
+            </div>
+          </div>
         </div>
       </div>
 
       {isStaffModalOpen && (
-        <StaffDetailsModal onClose={() => setIsStaffModalOpen(false)} initialTab={staffModalInitialTab} />
+        <StaffDetailsModal
+          onClose={() => { setIsStaffModalOpen(false); refreshOverviewCounts(); }}
+          initialTab={staffModalInitialTab}
+        />
       )}
     </div>
   );
@@ -4831,6 +5183,7 @@ function OverviewTab({ stats, loading, onExport, surveys, exporting, attendanceL
 function LeaveRequestsTab() {
   const { leaveRequests, approveLeaveRequest, rejectLeaveRequest, setLeaveRequests } = useLeaveRequestStore();
   const [filterStatus, setFilterStatus] = useState<'all' | 'pending' | 'approved' | 'rejected'>('all');
+  const [filterLeaveType, setFilterLeaveType] = useState<string>('all');
   const [searchQuery, setSearchQuery] = useState('');
   const [leaveMonth, setLeaveMonth] = useState<string>('all');
   const [leaveYear, setLeaveYear] = useState<string>(String(new Date().getFullYear()));
@@ -4864,6 +5217,7 @@ function LeaveRequestsTab() {
 
   const filteredRequests = allRequests.filter(r => {
     const matchesStatus = filterStatus === 'all' || r.status === filterStatus;
+    const matchesType = filterLeaveType === 'all' || r.leaveType.toLowerCase().includes(filterLeaveType.toLowerCase());
     const q = searchQuery.toLowerCase();
     const matchesSearch = !searchQuery || r.staffEmail.toLowerCase().includes(q) || (r.staffName && r.staffName.toLowerCase().includes(q)) || r.leaveType.toLowerCase().includes(q) || r.reason.toLowerCase().includes(q);
     let matchesMonth = true;
@@ -4871,7 +5225,7 @@ function LeaveRequestsTab() {
       const ld = new Date(r.startDate);
       if (ld.getMonth() !== parseInt(leaveMonth) || ld.getFullYear() !== parseInt(leaveYear)) matchesMonth = false;
     }
-    return matchesStatus && matchesSearch && matchesMonth;
+    return matchesStatus && matchesType && matchesSearch && matchesMonth;
   });
 
   const handleOpenActionModal = (id: string, type: 'approve' | 'reject', staffName: string) => {
@@ -4962,6 +5316,11 @@ function LeaveRequestsTab() {
               style={{ border: 'none', background: 'transparent', outline: 'none', fontSize: '0.85rem', width: '100%', color: '#0f172a' }}
             />
           </div>
+          <select value={filterLeaveType} onChange={(e) => setFilterLeaveType(e.target.value)} style={{ padding: '8px 12px', borderRadius: '10px', border: '1px solid #cbd5e1', outline: 'none', fontSize: '0.85rem', color: '#0f172a', background: 'white' }}>
+            <option value="all">All Categories</option>
+            <option value="Casual Leave">Casual Leave (CL)</option>
+            <option value="Loss of Pay">Loss of Pay (LOP)</option>
+          </select>
           <select value={leaveMonth} onChange={(e) => setLeaveMonth(e.target.value)} style={{ padding: '8px 12px', borderRadius: '10px', border: '1px solid #cbd5e1', outline: 'none', fontSize: '0.85rem', color: '#0f172a', background: 'white' }}>
             <option value="all">All Months</option>
             {Array.from({length: 12}).map((_, i) => <option key={i} value={i}>{new Date(0, i).toLocaleString('en', {month: 'short'})}</option>)}
@@ -5131,9 +5490,9 @@ function LeaveRequestsTab() {
                     <button
                       onClick={async () => {
                         if (window.confirm('Are you sure you want to completely delete this leave request?')) {
-                           const s = getSupabase();
+                           const s = getSupabase() as any;
                            await s.from('leave_requests').delete().eq('id', req.id);
-                           const remoteLeaves = await window.fetchLeaveRequestsFromSupabase?.() || []; // Or we can use the fetchLeaveRequestsFromSupabase imported at the top!
+                           const remoteLeaves = await fetchLeaveRequestsFromSupabase();
                            setLeaveRequests(remoteLeaves);
                         }
                       }}
@@ -5276,7 +5635,7 @@ export default function AdminDashboard() {
   const { drafts } = useDraftStore();
   const { leaveRequests, setLeaveRequests } = useLeaveRequestStore();
   const navigate = useNavigate();
-  const [activeTab, setActiveTab] = useState<'overview' | 'surveys' | 'requests' | 'leaves'>('overview');
+  const [activeTab, setActiveTab] = useState<'overview' | 'requests' | 'leaves'>('overview');
   const [remoteSurveys, setRemoteSurveys] = useState<DraftSurvey[]>([]);
   const [dashboardStats, setDashboardStats] = useState<any>(null);
   const [loadingStats, setLoadingStats] = useState(true);
@@ -5369,9 +5728,8 @@ export default function AdminDashboard() {
     return () => clearInterval(interval);
   }, []);
 
-  const TABS: Array<{ id: 'overview' | 'surveys' | 'requests' | 'leaves', label: string, icon: any, badge?: number }> = [
+  const TABS: Array<{ id: 'overview' | 'requests' | 'leaves', label: string, icon: any, badge?: number }> = [
     { id: 'overview',    label: 'Overview',           icon: LayoutDashboard },
-    { id: 'surveys',     label: 'Submitted Surveys',  icon: ClipboardList,   badge: submittedCount },
     { id: 'requests',    label: 'Edit Requests',       icon: Bell,            badge: pendingRequestCount },
     { id: 'leaves',      label: 'Leave Requests',      icon: CalendarDays,    badge: pendingLeaveCount },
   ];
@@ -5449,8 +5807,7 @@ export default function AdminDashboard() {
 
       {/* Main content */}
       <main style={{ maxWidth: '1280px', margin: '0 auto', padding: '32px 24px' }}>
-        {activeTab === 'overview'    && <OverviewTab stats={dashboardStats} loading={loadingStats} onExport={exportData} surveys={submittedSurveys} exporting={exporting} attendanceLogs={[]} />}
-        {activeTab === 'surveys'     && <SubmittedSurveysTab surveys={submittedSurveys} />}
+        {activeTab === 'overview'    && <OverviewTab stats={dashboardStats} loading={loadingStats} attendanceLogs={[]} />}
         {activeTab === 'requests'    && <EditRequestsTab />}
         {activeTab === 'leaves'      && <LeaveRequestsTab />}
       </main>
